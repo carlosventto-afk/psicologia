@@ -22,10 +22,12 @@
 
 **Dados já afetados:** as séries que tinham ficado divergentes em produção foram acertadas no banco em 2026-12-03 (a correção no código não conserta o que já foi gravado).
 
-## 3. Série mensal no dia 29, 30 ou 31 não volta ao dia original (em aberto)
+## 3. Série mensal no dia 29, 30 ou 31 não voltava ao dia original (corrigido, item 45)
 
 **Sintoma:** uma série mensal do dia 29 gerou fevereiro no dia 28; as próximas sairiam no dia 28 para sempre.
 
-**Causa:** `calcularProximaData` (`web/lib/recorrencia.js`) tira o dia do mês da última data gerada, não do dia original da série. Um mês curto reduz o dia e a redução se acumula.
+**Causa:** `calcularProximaData` tirava o dia do mês da última data gerada, não do dia original da série. Um mês curto reduzia o dia e a redução se acumulava. A mesma função gera as despesas recorrentes.
 
 **Como achar:** comparar, em cada série ativa, o dia e a hora predominantes das sessões futuras com `gerado_ate` e `horario` do registro (a mesma varredura que acha o problema 2).
+
+**Correção:** o dia da série é o de `data_inicio` (`web/lib/recorrencia-datas.js`). Quem remarcar a série mensal precisa atualizar `data_inicio` junto, senão um mês curto devolve o dia antigo.
