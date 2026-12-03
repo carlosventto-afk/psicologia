@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { gerarSessoesAteHorizonte, horizonteAtual } from "@/lib/recorrencia";
 import { diffDias, somarDias } from "@/lib/periodo-agenda";
-import { ajusteDaSerie } from "@/lib/agenda-arraste";
+import { ajusteDaSerie, podeArrastar, validarRemarcacao } from "@/lib/agenda-arraste";
 import { criarRecebimento } from "@/lib/recebimento";
 import { mensagemBloqueioOu } from "@/lib/cobranca";
 import { cancelarRecorrencia } from "@/lib/actions/recorrencias";
@@ -139,6 +139,60 @@ export async function atualizarSessao(sessaoId, prevState, formData) {
   revalidatePath("/painel");
   revalidatePath("/recorrencias");
   redirect(formData.get("voltar_para") || "/agenda");
+}
+
+// Remarcação pelo arrastar-e-soltar da Agenda: só data e horário. Não redireciona
+// — a própria tela volta atualizada na resposta.
+export async function remarcarSessao(sessaoId, { data, horario, aplicarSerie }) {
+  const erroValidacao = validarRemarcacao({ data, horario });
+  if (erroValidacao) {
+    return { error: erroValidacao };
+  }
+
+  const supabase = await createClient();
+  const { data: sessaoAntes, error: erroSessaoAntes } = await supabase
+    .from("Sessao")
+    .select("data, horario, status, recorrencia_id, Realizado")
+    .eq("id", sessaoId)
+    .single();
+
+  if (erroSessaoAntes) {
+    return { error: "Não foi possível carregar a sessão." };
+  }
+
+  if (!podeArrastar({ realizado: sessaoAntes.Realizado, status: sessaoAntes.status })) {
+    // A tela estava desatualizada: devolve a agenda como está agora.
+    revalidatePath("/agenda");
+    return {
+      error: sessaoAntes.Realizado
+        ? "Esta sessão já foi registrada como realizada e não pode ser remarcada."
+        : "Esta sessão não pode ser remarcada.",
+    };
+  }
+
+  const { error } = await supabase.from("Sessao").update({ data, horario }).eq("id", sessaoId);
+
+  if (error) {
+    return { error: mensagemBloqueioOu(error, "Não foi possível remarcar a sessão.") };
+  }
+
+  let erroSerie = null;
+  if (aplicarSerie && sessaoAntes.recorrencia_id) {
+    erroSerie = await propagarDataHorarioParaSerie({
+      supabase,
+      recorrenciaId: sessaoAntes.recorrencia_id,
+      sessaoEditadaId: sessaoId,
+      dataAntiga: sessaoAntes.data,
+      deltaDias: diffDias(sessaoAntes.data, data),
+      horarioMudou: sessaoAntes.horario?.slice(0, 5) !== horario.slice(0, 5),
+      novoHorario: horario,
+    });
+  }
+
+  revalidatePath("/agenda");
+  revalidatePath("/painel");
+  revalidatePath("/recorrencias");
+  return erroSerie ? { error: erroSerie } : { ok: true };
 }
 
 // Desloca (por dias) e/ou atualiza o horário das demais sessões futuras e
