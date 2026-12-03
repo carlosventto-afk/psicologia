@@ -3,7 +3,9 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
-import { gerarSessoesAteHorizonte, horizonteAtual, diffDias, somarDias } from "@/lib/recorrencia";
+import { gerarSessoesAteHorizonte, horizonteAtual } from "@/lib/recorrencia";
+import { diffDias, somarDias } from "@/lib/periodo-agenda";
+import { ajusteDaSerie, podeArrastar, validarRemarcacao } from "@/lib/agenda-arraste";
 import { criarRecebimento } from "@/lib/recebimento";
 import { mensagemBloqueioOu } from "@/lib/cobranca";
 import { cancelarRecorrencia } from "@/lib/actions/recorrencias";
@@ -119,26 +121,84 @@ export async function atualizarSessao(sessaoId, prevState, formData) {
   }
 
   if (aplicarSerie && sessaoAntes.recorrencia_id) {
-    await propagarDataHorarioParaSerie({
+    const erroSerie = await propagarDataHorarioParaSerie({
       supabase,
       recorrenciaId: sessaoAntes.recorrencia_id,
       sessaoEditadaId: sessaoId,
       dataAntiga: sessaoAntes.data,
       deltaDias: diffDias(sessaoAntes.data, novaData),
-      horarioMudou: sessaoAntes.horario !== novoHorario,
+      horarioMudou: sessaoAntes.horario?.slice(0, 5) !== novoHorario.slice(0, 5),
       novoHorario,
+    });
+    if (erroSerie) {
+      return { error: erroSerie };
+    }
+  }
+
+  revalidatePath("/agenda");
+  revalidatePath("/painel");
+  revalidatePath("/recorrencias");
+  redirect(formData.get("voltar_para") || "/agenda");
+}
+
+// Remarcação pelo arrastar-e-soltar da Agenda: só data e horário. Não redireciona
+// — a própria tela volta atualizada na resposta.
+export async function remarcarSessao(sessaoId, { data, horario, aplicarSerie }) {
+  const erroValidacao = validarRemarcacao({ data, horario });
+  if (erroValidacao) {
+    return { error: erroValidacao };
+  }
+
+  const supabase = await createClient();
+  const { data: sessaoAntes, error: erroSessaoAntes } = await supabase
+    .from("Sessao")
+    .select("data, horario, status, recorrencia_id, Realizado")
+    .eq("id", sessaoId)
+    .single();
+
+  if (erroSessaoAntes) {
+    return { error: "Não foi possível carregar a sessão." };
+  }
+
+  if (!podeArrastar({ realizado: sessaoAntes.Realizado, status: sessaoAntes.status })) {
+    // A tela estava desatualizada: devolve a agenda como está agora.
+    revalidatePath("/agenda");
+    return {
+      error: sessaoAntes.Realizado
+        ? "Esta sessão já foi registrada como realizada e não pode ser remarcada."
+        : "Esta sessão não pode ser remarcada.",
+    };
+  }
+
+  const { error } = await supabase.from("Sessao").update({ data, horario }).eq("id", sessaoId);
+
+  if (error) {
+    return { error: mensagemBloqueioOu(error, "Não foi possível remarcar a sessão.") };
+  }
+
+  let erroSerie = null;
+  if (aplicarSerie && sessaoAntes.recorrencia_id) {
+    erroSerie = await propagarDataHorarioParaSerie({
+      supabase,
+      recorrenciaId: sessaoAntes.recorrencia_id,
+      sessaoEditadaId: sessaoId,
+      dataAntiga: sessaoAntes.data,
+      deltaDias: diffDias(sessaoAntes.data, data),
+      horarioMudou: sessaoAntes.horario?.slice(0, 5) !== horario.slice(0, 5),
+      novoHorario: horario,
     });
   }
 
   revalidatePath("/agenda");
   revalidatePath("/painel");
-  redirect(formData.get("voltar_para") || "/agenda");
+  revalidatePath("/recorrencias");
+  return erroSerie ? { error: erroSerie } : { ok: true };
 }
 
 // Desloca (por dias) e/ou atualiza o horário das demais sessões futuras e
 // ainda não realizadas da mesma recorrência, preservando o espaçamento entre
 // elas — não recalcula a série do zero. Ver design em conversa com o usuário
-// (opção A: delta de dias, não regeração).
+// (opção A: delta de dias, não regeração). Devolve a mensagem de erro ou null.
 async function propagarDataHorarioParaSerie({
   supabase,
   recorrenciaId,
@@ -148,7 +208,9 @@ async function propagarDataHorarioParaSerie({
   horarioMudou,
   novoHorario,
 }) {
-  if (deltaDias === 0 && !horarioMudou) return;
+  if (deltaDias === 0 && !horarioMudou) return null;
+
+  const falhou = "A sessão foi alterada, mas não foi possível atualizar o restante da série. Confira a Agenda.";
 
   const { data: futuras, error } = await supabase
     .from("Sessao")
@@ -158,17 +220,35 @@ async function propagarDataHorarioParaSerie({
     .gte("data", dataAntiga)
     .neq("id", sessaoEditadaId);
 
-  if (error || !futuras) return;
+  if (error || !futuras) return falhou;
 
   for (const futura of futuras) {
-    await supabase
+    const { error: erroFutura } = await supabase
       .from("Sessao")
       .update({
         data: deltaDias !== 0 ? somarDias(futura.data, deltaDias) : futura.data,
         horario: novoHorario,
       })
       .eq("id", futura.id);
+    if (erroFutura) return falhou;
   }
+
+  // O registro da série precisa acompanhar, senão as próximas sessões geradas
+  // voltam para o dia e o horário antigos.
+  const { data: recorrencia, error: erroRecorrencia } = await supabase
+    .from("Recorrencia")
+    .select("gerado_ate")
+    .eq("id", recorrenciaId)
+    .single();
+
+  if (erroRecorrencia) return falhou;
+
+  const { error: erroAjuste } = await supabase
+    .from("Recorrencia")
+    .update(ajusteDaSerie({ deltaDias, novoHorario, geradoAte: recorrencia.gerado_ate }))
+    .eq("id", recorrenciaId);
+
+  return erroAjuste ? falhou : null;
 }
 
 export async function cancelarSessao(sessaoId, prevState, formData) {
