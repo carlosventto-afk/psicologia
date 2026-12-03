@@ -6,18 +6,19 @@ import { createClient } from "@/lib/supabase/server";
 import { mensagemBloqueioOu, primeiraCobrancaAberta } from "@/lib/cobranca";
 
 // Devolve { error } (null em caso de sucesso). Nada e alterado se alguma
-// sessao futura da serie estiver em cobranca aberta.
-export async function cancelarRecorrencia(recorrenciaId) {
+// sessao a apagar estiver em cobranca aberta. `desde` é a data da sessão de onde
+// partiu o "esta e todas as futuras"; sem ela (tela de Recorrências), vale de hoje.
+export async function cancelarRecorrencia(recorrenciaId, { desde } = {}) {
   const supabase = await createClient();
-  const hoje = new Date().toISOString().slice(0, 10);
+  const inicio = desde ?? new Date().toISOString().slice(0, 10);
 
-  // Só mexe em sessões futuras ainda não realizadas — histórico fica intacto.
+  // Só mexe em sessões ainda não realizadas — as realizadas ficam.
   const { data: futuras, error: erroFuturas } = await supabase
     .from("Sessao")
     .select("id, data, RecebimentoSessao(id), CobrancaSessao(ativa, Cobranca(id, situacao))")
     .eq("recorrencia_id", recorrenciaId)
     .eq("Realizado", false)
-    .gte("data", hoje);
+    .gte("data", inicio);
 
   if (erroFuturas || !futuras) {
     return { error: "Não foi possível cancelar a recorrência." };

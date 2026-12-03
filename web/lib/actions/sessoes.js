@@ -259,7 +259,7 @@ export async function cancelarSessao(sessaoId, prevState, formData) {
 
   const { data: sessaoAtual, error: erroSessaoAtual } = await supabase
     .from("Sessao")
-    .select("recorrencia_id, Realizado")
+    .select("data, recorrencia_id, Realizado")
     .eq("id", sessaoId)
     .single();
 
@@ -274,11 +274,11 @@ export async function cancelarSessao(sessaoId, prevState, formData) {
   const aplicarSerie = formData?.get?.("aplicar_serie") === "true";
   const voltarPara = formData?.get?.("voltar_para") || "/agenda";
 
-  // "Todas as futuras": reaproveita cancelarRecorrencia, que já desativa a
-  // série inteira e cancela as sessões futuras não realizadas (inclusive
-  // esta) — evita duplicar essa decisão em dois lugares.
+  // "Esta e todas as futuras": reaproveita cancelarRecorrencia, que desativa a
+  // série e cancela as sessões não realizadas da data desta em diante (inclusive
+  // esta, mesmo que a data já tenha passado).
   if (aplicarSerie && sessaoAtual.recorrencia_id) {
-    const { error: erroSerie } = await cancelarRecorrencia(sessaoAtual.recorrencia_id);
+    const { error: erroSerie } = await cancelarRecorrencia(sessaoAtual.recorrencia_id, { desde: sessaoAtual.data });
     if (erroSerie) {
       return { error: erroSerie };
     }
