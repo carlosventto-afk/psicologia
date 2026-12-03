@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
-import { horizonteAtual, calcularProximaData } from "@/lib/recorrencia";
+import { horizonteAtual } from "@/lib/recorrencia";
+import { calcularProximaData } from "@/lib/recorrencia-datas";
 
 // Gera (insere) todos os lançamentos de despesa entre
 // recorrenciaDespesa.gerado_ate (exclusive) e ateISO (inclusive), e avança
@@ -11,7 +12,7 @@ export async function gerarLancamentosAteHorizonte(recorrenciaDespesa, ateISO) {
 
   const novosLancamentos = [];
   let dataCursor = recorrenciaDespesa.gerado_ate;
-  let proxima = calcularProximaData(dataCursor, recorrenciaDespesa.frequencia);
+  let proxima = calcularProximaData(dataCursor, recorrenciaDespesa.frequencia, recorrenciaDespesa.data_inicio);
 
   while (proxima <= ateISO) {
     novosLancamentos.push({
@@ -24,7 +25,7 @@ export async function gerarLancamentosAteHorizonte(recorrenciaDespesa, ateISO) {
       recorrencia_despesa_id: recorrenciaDespesa.id,
     });
     dataCursor = proxima;
-    proxima = calcularProximaData(dataCursor, recorrenciaDespesa.frequencia);
+    proxima = calcularProximaData(dataCursor, recorrenciaDespesa.frequencia, recorrenciaDespesa.data_inicio);
   }
 
   if (novosLancamentos.length > 0) {

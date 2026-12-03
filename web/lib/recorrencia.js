@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { calcularProximaData } from "@/lib/recorrencia-datas";
 
 const MESES_DE_HORIZONTE = 3;
 
@@ -8,27 +9,6 @@ export function horizonteAtual() {
   const hoje = new Date();
   const alvo = new Date(Date.UTC(hoje.getUTCFullYear(), hoje.getUTCMonth() + MESES_DE_HORIZONTE, hoje.getUTCDate()));
   return alvo.toISOString().slice(0, 10);
-}
-
-// Trabalha em UTC de propósito (mesmo motivo do lib/periodo-agenda.js: "data"
-// no banco é um DATE puro, sem fuso).
-export function calcularProximaData(dataISO, frequencia) {
-  const data = new Date(`${dataISO}T00:00:00Z`);
-
-  if (frequencia === "Mensal") {
-    const dia = data.getUTCDate();
-    const ano = data.getUTCFullYear();
-    const mes = data.getUTCMonth();
-    // Date.UTC normaliza overflow de mês sozinho (mes+2 quando mes=11 vira
-    // corretamente janeiro do ano seguinte) — por isso não precisa de %12 manual.
-    const ultimoDiaDoMesAlvo = new Date(Date.UTC(ano, mes + 2, 0)).getUTCDate();
-    const proxima = new Date(Date.UTC(ano, mes + 1, Math.min(dia, ultimoDiaDoMesAlvo)));
-    return proxima.toISOString().slice(0, 10);
-  }
-
-  const dias = frequencia === "Quinzenal" ? 14 : 7; // default Semanal
-  data.setUTCDate(data.getUTCDate() + dias);
-  return data.toISOString().slice(0, 10);
 }
 
 // Gera (insere) todas as sessões entre recorrencia.gerado_ate (exclusive) e
@@ -46,7 +26,7 @@ export async function gerarSessoesAteHorizonte(recorrencia, ateISO) {
 
   const novasSessoes = [];
   let dataCursor = recorrencia.gerado_ate;
-  let proxima = calcularProximaData(dataCursor, recorrencia.frequencia);
+  let proxima = calcularProximaData(dataCursor, recorrencia.frequencia, recorrencia.data_inicio);
 
   while (proxima <= ateISO) {
     novasSessoes.push({
@@ -61,7 +41,7 @@ export async function gerarSessoesAteHorizonte(recorrencia, ateISO) {
       recorrencia_id: recorrencia.id,
     });
     dataCursor = proxima;
-    proxima = calcularProximaData(dataCursor, recorrencia.frequencia);
+    proxima = calcularProximaData(dataCursor, recorrencia.frequencia, recorrencia.data_inicio);
   }
 
   if (novasSessoes.length > 0) {

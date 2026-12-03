@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { gerarSessoesAteHorizonte, horizonteAtual } from "@/lib/recorrencia";
-import { diffDias, somarDias } from "@/lib/periodo-agenda";
+import { deslocarDataDaSerie } from "@/lib/recorrencia-datas";
 import { ajusteDaSerie, podeArrastar, validarRemarcacao } from "@/lib/agenda-arraste";
 import { criarRecebimento } from "@/lib/recebimento";
 import { mensagemBloqueioOu } from "@/lib/cobranca";
@@ -126,7 +126,7 @@ export async function atualizarSessao(sessaoId, prevState, formData) {
       recorrenciaId: sessaoAntes.recorrencia_id,
       sessaoEditadaId: sessaoId,
       dataAntiga: sessaoAntes.data,
-      deltaDias: diffDias(sessaoAntes.data, novaData),
+      dataNova: novaData,
       horarioMudou: sessaoAntes.horario?.slice(0, 5) !== novoHorario.slice(0, 5),
       novoHorario,
     });
@@ -183,7 +183,7 @@ export async function remarcarSessao(sessaoId, { data, horario, aplicarSerie }) 
       recorrenciaId: sessaoAntes.recorrencia_id,
       sessaoEditadaId: sessaoId,
       dataAntiga: sessaoAntes.data,
-      deltaDias: diffDias(sessaoAntes.data, data),
+      dataNova: data,
       horarioMudou: sessaoAntes.horario?.slice(0, 5) !== horario.slice(0, 5),
       novoHorario: horario,
     });
@@ -195,22 +195,33 @@ export async function remarcarSessao(sessaoId, { data, horario, aplicarSerie }) 
   return erroSerie ? { error: erroSerie } : { ok: true };
 }
 
-// Desloca (por dias) e/ou atualiza o horário das demais sessões futuras e
-// ainda não realizadas da mesma recorrência, preservando o espaçamento entre
-// elas — não recalcula a série do zero. Ver design em conversa com o usuário
-// (opção A: delta de dias, não regeração). Devolve a mensagem de erro ou null.
+// Desloca e/ou atualiza o horário das demais sessões futuras e ainda não
+// realizadas da mesma recorrência — não recalcula a série do zero. Semanal e
+// quinzenal andam a mesma quantidade de dias; mensal vai para o novo dia do mês
+// (deslocarDataDaSerie). Devolve a mensagem de erro ou null.
 async function propagarDataHorarioParaSerie({
   supabase,
   recorrenciaId,
   sessaoEditadaId,
   dataAntiga,
-  deltaDias,
+  dataNova,
   horarioMudou,
   novoHorario,
 }) {
-  if (deltaDias === 0 && !horarioMudou) return null;
+  if (dataAntiga === dataNova && !horarioMudou) return null;
 
   const falhou = "A sessão foi alterada, mas não foi possível atualizar o restante da série. Confira a Agenda.";
+
+  // Lida antes de mexer nas sessões: a frequência decide como elas se deslocam.
+  const { data: recorrencia, error: erroRecorrencia } = await supabase
+    .from("Recorrencia")
+    .select("frequencia, gerado_ate")
+    .eq("id", recorrenciaId)
+    .single();
+
+  if (erroRecorrencia) return falhou;
+
+  const troca = { frequencia: recorrencia.frequencia, de: dataAntiga, para: dataNova };
 
   const { data: futuras, error } = await supabase
     .from("Sessao")
@@ -226,7 +237,7 @@ async function propagarDataHorarioParaSerie({
     const { error: erroFutura } = await supabase
       .from("Sessao")
       .update({
-        data: deltaDias !== 0 ? somarDias(futura.data, deltaDias) : futura.data,
+        data: deslocarDataDaSerie(futura.data, troca),
         horario: novoHorario,
       })
       .eq("id", futura.id);
@@ -235,17 +246,9 @@ async function propagarDataHorarioParaSerie({
 
   // O registro da série precisa acompanhar, senão as próximas sessões geradas
   // voltam para o dia e o horário antigos.
-  const { data: recorrencia, error: erroRecorrencia } = await supabase
-    .from("Recorrencia")
-    .select("gerado_ate")
-    .eq("id", recorrenciaId)
-    .single();
-
-  if (erroRecorrencia) return falhou;
-
   const { error: erroAjuste } = await supabase
     .from("Recorrencia")
-    .update(ajusteDaSerie({ deltaDias, novoHorario, geradoAte: recorrencia.gerado_ate }))
+    .update(ajusteDaSerie({ ...troca, novoHorario, geradoAte: recorrencia.gerado_ate }))
     .eq("id", recorrenciaId);
 
   return erroAjuste ? falhou : null;
