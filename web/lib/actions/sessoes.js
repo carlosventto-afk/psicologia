@@ -3,7 +3,8 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
-import { gerarSessoesAteHorizonte, horizonteAtual, diffDias, somarDias } from "@/lib/recorrencia";
+import { gerarSessoesAteHorizonte, horizonteAtual } from "@/lib/recorrencia";
+import { diffDias, somarDias } from "@/lib/periodo-agenda";
 import { criarRecebimento } from "@/lib/recebimento";
 import { mensagemBloqueioOu } from "@/lib/cobranca";
 import { cancelarRecorrencia } from "@/lib/actions/recorrencias";

@@ -31,6 +31,19 @@ export function hojeISO() {
   return new Date().toISOString().slice(0, 10);
 }
 
+export function somarDias(dataISO, deltaDias) {
+  const data = new Date(`${dataISO}T00:00:00Z`);
+  data.setUTCDate(data.getUTCDate() + deltaDias);
+  return paraISO(data);
+}
+
+export function diffDias(dataAnteriorISO, dataNovaISO) {
+  const MS_POR_DIA = 24 * 60 * 60 * 1000;
+  const anterior = new Date(`${dataAnteriorISO}T00:00:00Z`);
+  const nova = new Date(`${dataNovaISO}T00:00:00Z`);
+  return Math.round((nova.getTime() - anterior.getTime()) / MS_POR_DIA);
+}
+
 const DIAS_SEMANA = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
 
 // dataISO é um DATE puro (yyyy-mm-dd) — tratado como UTC pelo mesmo motivo
