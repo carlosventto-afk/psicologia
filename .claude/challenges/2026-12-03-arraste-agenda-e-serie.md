@@ -19,3 +19,13 @@
 **Causa:** `Recorrencia.horario` e `Recorrencia.gerado_ate` (o cursor de onde saem as próximas sessões) não eram atualizados.
 
 **Lição:** toda alteração em massa de sessões de uma série precisa atualizar também o registro da série (`ajusteDaSerie` em `web/lib/agenda-arraste.js`).
+
+**Dados já afetados:** as séries que tinham ficado divergentes em produção foram acertadas no banco em 2026-12-03 (a correção no código não conserta o que já foi gravado).
+
+## 3. Série mensal no dia 29, 30 ou 31 não volta ao dia original (em aberto)
+
+**Sintoma:** uma série mensal do dia 29 gerou fevereiro no dia 28; as próximas sairiam no dia 28 para sempre.
+
+**Causa:** `calcularProximaData` (`web/lib/recorrencia.js`) tira o dia do mês da última data gerada, não do dia original da série. Um mês curto reduz o dia e a redução se acumula.
+
+**Como achar:** comparar, em cada série ativa, o dia e a hora predominantes das sessões futuras com `gerado_ate` e `horario` do registro (a mesma varredura que acha o problema 2).
