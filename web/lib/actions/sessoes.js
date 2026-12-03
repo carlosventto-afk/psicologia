@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { gerarSessoesAteHorizonte, horizonteAtual } from "@/lib/recorrencia";
 import { diffDias, somarDias } from "@/lib/periodo-agenda";
+import { ajusteDaSerie } from "@/lib/agenda-arraste";
 import { criarRecebimento } from "@/lib/recebimento";
 import { mensagemBloqueioOu } from "@/lib/cobranca";
 import { cancelarRecorrencia } from "@/lib/actions/recorrencias";
@@ -120,26 +121,30 @@ export async function atualizarSessao(sessaoId, prevState, formData) {
   }
 
   if (aplicarSerie && sessaoAntes.recorrencia_id) {
-    await propagarDataHorarioParaSerie({
+    const erroSerie = await propagarDataHorarioParaSerie({
       supabase,
       recorrenciaId: sessaoAntes.recorrencia_id,
       sessaoEditadaId: sessaoId,
       dataAntiga: sessaoAntes.data,
       deltaDias: diffDias(sessaoAntes.data, novaData),
-      horarioMudou: sessaoAntes.horario !== novoHorario,
+      horarioMudou: sessaoAntes.horario?.slice(0, 5) !== novoHorario.slice(0, 5),
       novoHorario,
     });
+    if (erroSerie) {
+      return { error: erroSerie };
+    }
   }
 
   revalidatePath("/agenda");
   revalidatePath("/painel");
+  revalidatePath("/recorrencias");
   redirect(formData.get("voltar_para") || "/agenda");
 }
 
 // Desloca (por dias) e/ou atualiza o horário das demais sessões futuras e
 // ainda não realizadas da mesma recorrência, preservando o espaçamento entre
 // elas — não recalcula a série do zero. Ver design em conversa com o usuário
-// (opção A: delta de dias, não regeração).
+// (opção A: delta de dias, não regeração). Devolve a mensagem de erro ou null.
 async function propagarDataHorarioParaSerie({
   supabase,
   recorrenciaId,
@@ -149,7 +154,9 @@ async function propagarDataHorarioParaSerie({
   horarioMudou,
   novoHorario,
 }) {
-  if (deltaDias === 0 && !horarioMudou) return;
+  if (deltaDias === 0 && !horarioMudou) return null;
+
+  const falhou = "A sessão foi alterada, mas não foi possível atualizar o restante da série. Confira a Agenda.";
 
   const { data: futuras, error } = await supabase
     .from("Sessao")
@@ -159,17 +166,35 @@ async function propagarDataHorarioParaSerie({
     .gte("data", dataAntiga)
     .neq("id", sessaoEditadaId);
 
-  if (error || !futuras) return;
+  if (error || !futuras) return falhou;
 
   for (const futura of futuras) {
-    await supabase
+    const { error: erroFutura } = await supabase
       .from("Sessao")
       .update({
         data: deltaDias !== 0 ? somarDias(futura.data, deltaDias) : futura.data,
         horario: novoHorario,
       })
       .eq("id", futura.id);
+    if (erroFutura) return falhou;
   }
+
+  // O registro da série precisa acompanhar, senão as próximas sessões geradas
+  // voltam para o dia e o horário antigos.
+  const { data: recorrencia, error: erroRecorrencia } = await supabase
+    .from("Recorrencia")
+    .select("gerado_ate")
+    .eq("id", recorrenciaId)
+    .single();
+
+  if (erroRecorrencia) return falhou;
+
+  const { error: erroAjuste } = await supabase
+    .from("Recorrencia")
+    .update(ajusteDaSerie({ deltaDias, novoHorario, geradoAte: recorrencia.gerado_ate }))
+    .eq("id", recorrenciaId);
+
+  return erroAjuste ? falhou : null;
 }
 
 export async function cancelarSessao(sessaoId, prevState, formData) {

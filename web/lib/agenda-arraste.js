@@ -41,10 +41,9 @@ export function validarRemarcacao({ data, horario }) {
 
 // O que muda no registro da Recorrencia quando a remarcação vale para "todas as
 // futuras". gerado_ate é o cursor de onde saem as próximas sessões: sem
-// deslocá-lo (e sem trocar o horário) a série volta para o dia e a hora antigos.
-export function ajusteDaSerie({ deltaDias, horarioMudou, novoHorario, geradoAte }) {
-  const ajuste = {};
+// deslocá-lo (e sem gravar o horário) a série volta para o dia e a hora antigos.
+export function ajusteDaSerie({ deltaDias, novoHorario, geradoAte }) {
+  const ajuste = { horario: novoHorario };
   if (deltaDias !== 0) ajuste.gerado_ate = somarDias(geradoAte, deltaDias);
-  if (horarioMudou) ajuste.horario = novoHorario;
-  return Object.keys(ajuste).length > 0 ? ajuste : null;
+  return ajuste;
 }

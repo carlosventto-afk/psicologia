@@ -61,26 +61,20 @@ test("validarRemarcacao recusa horário inválido", () => {
 });
 
 test("ajusteDaSerie desloca o cursor de geração junto com as sessões", () => {
-  assert.deepEqual(
-    ajusteDaSerie({ deltaDias: 2, horarioMudou: false, novoHorario: "10:00", geradoAte: "2027-03-30" }),
-    { gerado_ate: "2027-04-01" }
-  );
-  assert.deepEqual(
-    ajusteDaSerie({ deltaDias: -1, horarioMudou: true, novoHorario: "15:00", geradoAte: "2027-03-01" }),
-    { gerado_ate: "2027-02-28", horario: "15:00" }
-  );
+  assert.deepEqual(ajusteDaSerie({ deltaDias: 2, novoHorario: "10:00", geradoAte: "2027-03-30" }), {
+    horario: "10:00",
+    gerado_ate: "2027-04-01",
+  });
+  assert.deepEqual(ajusteDaSerie({ deltaDias: -1, novoHorario: "15:00", geradoAte: "2027-03-01" }), {
+    horario: "15:00",
+    gerado_ate: "2027-02-28",
+  });
 });
 
-test("ajusteDaSerie troca só o horário quando o dia não muda", () => {
-  assert.deepEqual(
-    ajusteDaSerie({ deltaDias: 0, horarioMudou: true, novoHorario: "15:00", geradoAte: "2027-03-30" }),
-    { horario: "15:00" }
-  );
-});
-
-test("ajusteDaSerie não devolve nada quando nada mudou", () => {
-  assert.equal(
-    ajusteDaSerie({ deltaDias: 0, horarioMudou: false, novoHorario: "10:00", geradoAte: "2027-03-30" }),
-    null
-  );
+// As sessões futuras recebem o horário da sessão remarcada mesmo quando só o
+// dia mudou; a série precisa gravar o mesmo, senão as próximas geradas divergem.
+test("ajusteDaSerie grava o horário e não mexe no cursor quando o dia não muda", () => {
+  assert.deepEqual(ajusteDaSerie({ deltaDias: 0, novoHorario: "15:00", geradoAte: "2027-03-30" }), {
+    horario: "15:00",
+  });
 });
