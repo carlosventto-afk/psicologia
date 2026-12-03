@@ -1,6 +1,6 @@
 // Regras puras do arrastar-e-soltar da Agenda e da remarcação de séries
 // (sem banco e sem React, pra rodar com `node --test`).
-import { somarDias } from "./periodo-agenda.js";
+import { deslocarDataDaSerie } from "./recorrencia-datas.js";
 
 const PRIMEIRA_HORA_PADRAO = 7;
 const ULTIMA_HORA_PADRAO = 21;
@@ -42,8 +42,12 @@ export function validarRemarcacao({ data, horario }) {
 // O que muda no registro da Recorrencia quando a remarcação vale para "todas as
 // futuras". gerado_ate é o cursor de onde saem as próximas sessões: sem
 // deslocá-lo (e sem gravar o horário) a série volta para o dia e a hora antigos.
-export function ajusteDaSerie({ deltaDias, novoHorario, geradoAte }) {
+// Na mensal, data_inicio guarda o dia da série e precisa acompanhar.
+export function ajusteDaSerie({ frequencia, de, para, novoHorario, geradoAte }) {
   const ajuste = { horario: novoHorario };
-  if (deltaDias !== 0) ajuste.gerado_ate = somarDias(geradoAte, deltaDias);
+  if (de !== para) {
+    ajuste.gerado_ate = deslocarDataDaSerie(geradoAte, { frequencia, de, para });
+    if (frequencia === "Mensal") ajuste.data_inicio = para;
+  }
   return ajuste;
 }

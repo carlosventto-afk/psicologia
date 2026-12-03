@@ -8,6 +8,7 @@ import {
   validarRemarcacao,
   ajusteDaSerie,
 } from "./agenda-arraste.js";
+import { calcularProximaData } from "./recorrencia-datas.js";
 
 test("horaDaSessao lê a hora cheia e devolve null sem horário", () => {
   assert.equal(horaDaSessao("08:00:00"), 8);
@@ -61,11 +62,13 @@ test("validarRemarcacao recusa horário inválido", () => {
 });
 
 test("ajusteDaSerie desloca o cursor de geração junto com as sessões", () => {
-  assert.deepEqual(ajusteDaSerie({ deltaDias: 2, novoHorario: "10:00", geradoAte: "2027-03-30" }), {
+  const semanal = (de, para, novoHorario, geradoAte) =>
+    ajusteDaSerie({ frequencia: "Semanal", de, para, novoHorario, geradoAte });
+  assert.deepEqual(semanal("2027-03-09", "2027-03-11", "10:00", "2027-03-30"), {
     horario: "10:00",
     gerado_ate: "2027-04-01",
   });
-  assert.deepEqual(ajusteDaSerie({ deltaDias: -1, novoHorario: "15:00", geradoAte: "2027-03-01" }), {
+  assert.deepEqual(semanal("2027-03-02", "2027-03-01", "15:00", "2027-03-01"), {
     horario: "15:00",
     gerado_ate: "2027-02-28",
   });
@@ -74,7 +77,26 @@ test("ajusteDaSerie desloca o cursor de geração junto com as sessões", () => 
 // As sessões futuras recebem o horário da sessão remarcada mesmo quando só o
 // dia mudou; a série precisa gravar o mesmo, senão as próximas geradas divergem.
 test("ajusteDaSerie grava o horário e não mexe no cursor quando o dia não muda", () => {
-  assert.deepEqual(ajusteDaSerie({ deltaDias: 0, novoHorario: "15:00", geradoAte: "2027-03-30" }), {
-    horario: "15:00",
+  const ajuste = ajusteDaSerie({
+    frequencia: "Mensal",
+    de: "2027-01-29",
+    para: "2027-01-29",
+    novoHorario: "15:00",
+    geradoAte: "2027-02-28",
   });
+  assert.deepEqual(ajuste, { horario: "15:00" });
+});
+
+// data_inicio guarda o dia da série mensal; sem atualizá-la, um mês curto
+// devolveria a série ao dia antigo.
+test("ajusteDaSerie mensal passa a série para o novo dia", () => {
+  const ajuste = ajusteDaSerie({
+    frequencia: "Mensal",
+    de: "2026-12-31",
+    para: "2026-12-29",
+    novoHorario: "12:00",
+    geradoAte: "2027-02-28",
+  });
+  assert.deepEqual(ajuste, { horario: "12:00", gerado_ate: "2027-02-28", data_inicio: "2026-12-29" });
+  assert.equal(calcularProximaData(ajuste.gerado_ate, "Mensal", ajuste.data_inicio), "2027-03-29");
 });
