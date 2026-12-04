@@ -1,4 +1,6 @@
+import { Suspense } from "react";
 import Link from "next/link";
+import BotaoConflitosComContagem, { BotaoConflitos } from "@/components/BotaoConflitos";
 import { listarAgenda, resumoAgenda } from "@/lib/data/sessoes";
 import {
   calcularPeriodo,
@@ -67,9 +69,9 @@ export default async function PaginaAgenda({ searchParams }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="page-title">Agenda</h1>
         <div className="flex flex-wrap items-center gap-2">
-          <Link href="/agenda/conflitos" className="btn-outline">
-            Conflitos
-          </Link>
+          <Suspense fallback={<BotaoConflitos />}>
+            <BotaoConflitosComContagem />
+          </Suspense>
           <Link href={`/agenda/nova-sessao?voltarPara=${voltarParaAgenda}&data=${data}`} className="btn-primary">
             Nova Sessão
           </Link>
