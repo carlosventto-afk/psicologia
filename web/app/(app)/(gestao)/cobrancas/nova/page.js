@@ -8,7 +8,11 @@ import {
   hojeSaoPaulo,
 } from "@/lib/cobranca";
 import { listarPacientesComPendencias } from "@/lib/data/cobrancas";
-import { criarCobrancasDoMes, gerarCobrancasDaCompetencia } from "@/lib/actions/cobrancas";
+import {
+  criarCobrancasDoMes,
+  gerarCobrancasDaCompetencia,
+  desfazerCobrancasGeradas,
+} from "@/lib/actions/cobrancas";
 import GerarTodasCobrancas from "@/components/GerarTodasCobrancas";
 import NovaCobrancaMesForm from "@/components/NovaCobrancaMesForm";
 
@@ -41,6 +45,7 @@ export default async function PaginaNovaCobranca({ searchParams }) {
       <GerarTodasCobrancas
         key={`gerar-${valorMes(mes)}`}
         action={gerarCobrancasDaCompetencia}
+        desfazer={desfazerCobrancasGeradas}
         mes={valorMes(mes)}
         rotuloMes={rotuloMes(mes)}
         qtdCobrancas={plano.prontos.length}
