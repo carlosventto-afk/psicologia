@@ -6,19 +6,37 @@ import { createClient } from "@/lib/supabase/server";
 import { mensagemBloqueioOu, primeiraCobrancaAberta } from "@/lib/cobranca";
 
 // Devolve { error } (null em caso de sucesso). Nada e alterado se alguma
-// sessao a apagar estiver em cobranca aberta. `desde` é a data da sessão de onde
-// partiu o "esta e todas as futuras"; sem ela (tela de Recorrências), vale de hoje.
-export async function cancelarRecorrencia(recorrenciaId, { desde } = {}) {
+// sessao a apagar estiver em cobranca aberta. `desde` e `paciente` são os da sessão
+// de onde partiu o "esta e todas as futuras"; sem eles (tela de Recorrências), vale
+// de hoje e para o paciente da série.
+export async function cancelarRecorrencia(recorrenciaId, { desde, paciente } = {}) {
   const supabase = await createClient();
   const inicio = desde ?? new Date().toISOString().slice(0, 10);
 
+  const { data: serie, error: erroSerie } = await supabase
+    .from("Recorrencia")
+    .select("paciente")
+    .eq("id", recorrenciaId)
+    .single();
+
+  if (erroSerie) {
+    return { error: "Não foi possível cancelar a recorrência." };
+  }
+
+  // Uma sessão da série pode ter sido passada para outro paciente: só se apaga o
+  // que é do paciente em questão, e a série só é desativada se for a dele.
+  const alvo = paciente ?? serie.paciente;
+  const ehDoDono = serie.paciente == null || String(alvo) === String(serie.paciente);
+
   // Só mexe em sessões ainda não realizadas — as realizadas ficam.
-  const { data: futuras, error: erroFuturas } = await supabase
+  let consulta = supabase
     .from("Sessao")
     .select("id, data, RecebimentoSessao(id), CobrancaSessao(ativa, Cobranca(id, situacao))")
     .eq("recorrencia_id", recorrenciaId)
     .eq("Realizado", false)
     .gte("data", inicio);
+  if (alvo != null) consulta = consulta.eq("paciente", alvo);
+  const { data: futuras, error: erroFuturas } = await consulta;
 
   if (erroFuturas || !futuras) {
     return { error: "Não foi possível cancelar a recorrência." };
@@ -35,13 +53,15 @@ export async function cancelarRecorrencia(recorrenciaId, { desde } = {}) {
     }
   }
 
-  const { error: erroRecorrencia } = await supabase
-    .from("Recorrencia")
-    .update({ ativa: false, cancelada_em: new Date().toISOString() })
-    .eq("id", recorrenciaId);
+  if (ehDoDono) {
+    const { error: erroRecorrencia } = await supabase
+      .from("Recorrencia")
+      .update({ ativa: false, cancelada_em: new Date().toISOString() })
+      .eq("id", recorrenciaId);
 
-  if (erroRecorrencia) {
-    return { error: "Não foi possível cancelar a recorrência." };
+    if (erroRecorrencia) {
+      return { error: "Não foi possível cancelar a recorrência." };
+    }
   }
 
   const semRecebimento = futuras.filter((s) => (s.RecebimentoSessao ?? []).length === 0).map((s) => s.id);
