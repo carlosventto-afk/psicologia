@@ -141,7 +141,12 @@ export default async function PaginaAgenda({ searchParams }) {
                 </span>
                 <div className="min-w-0">
                   <p className="truncate font-semibold text-navy">{s.paciente_nome}</p>
-                  <p className="text-muted">{s.tipo_sessao}</p>
+                  <p className="text-muted">
+                    {s.tipo_sessao && `${s.tipo_sessao} · `}
+                    <span className={`tabular-nums ${s.status === "Cancelada" ? "line-through" : ""}`}>
+                      {formatarMoeda(s.valor)}
+                    </span>
+                  </p>
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-3">

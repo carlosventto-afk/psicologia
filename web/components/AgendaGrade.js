@@ -4,6 +4,7 @@ import { Fragment, useRef, useState } from "react";
 import Link from "next/link";
 import { diaDaSemanaAbreviado, hojeISO } from "@/lib/periodo-agenda";
 import { horaDaSessao, horasDaGrade, horarioNaHora, podeArrastar } from "@/lib/agenda-arraste";
+import { formatarMoeda } from "@/lib/formatar-moeda";
 import RemarcarSessaoDialog from "@/components/RemarcarSessaoDialog";
 
 function corCartao(status) {
@@ -19,7 +20,11 @@ function Cartao({ sessao, href, className = "", ...props }) {
       className={`block rounded-lg border-l-4 px-2 py-1.5 text-xs shadow-sm ${corCartao(sessao.status)} ${className}`}
       {...props}
     >
-      <p className="font-bold">{sessao.horario?.slice(0, 5)}</p>
+      {/* Valor na linha do horário: o cartão não cresce e a grade fica compacta. */}
+      <p className="flex items-baseline justify-between gap-2">
+        <span className="font-bold">{sessao.horario?.slice(0, 5)}</span>
+        <span className="text-muted tabular-nums">{formatarMoeda(sessao.valor)}</span>
+      </p>
       <p className="font-semibold truncate">{sessao.paciente_nome}</p>
       <p className="text-muted truncate">{sessao.tipo_sessao}</p>
     </Link>
