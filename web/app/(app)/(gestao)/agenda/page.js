@@ -13,6 +13,7 @@ import { formatarMoeda } from "@/lib/formatar-moeda";
 import AgendaGrade from "@/components/AgendaGrade";
 import AgendaMes from "@/components/AgendaMes";
 import CancelarSessaoButton from "@/components/CancelarSessaoButton";
+import IrParaData from "@/components/IrParaData";
 
 const ABAS = [
   { valor: "dia", rotulo: "Dia" },
@@ -83,7 +84,7 @@ export default async function PaginaAgenda({ searchParams }) {
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Link
             href={`/agenda?visao=${visao}&data=${anterior}`}
             className="btn-outline px-3 py-1.5"
@@ -101,7 +102,9 @@ export default async function PaginaAgenda({ searchParams }) {
           >
             ›
           </Link>
-          <span className="text-sm font-bold text-navy ml-2">{rotuloPeriodo}</span>
+          <span className="text-sm font-bold text-navy mx-2">{rotuloPeriodo}</span>
+          {/* key: o campo volta a mostrar a data da tela depois de setas e "Hoje". */}
+          <IrParaData key={data} visao={visao} data={data} />
         </div>
 
         <div className="flex gap-2">
