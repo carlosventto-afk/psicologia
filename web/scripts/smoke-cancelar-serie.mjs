@@ -85,6 +85,14 @@ async function criarSerie(nome, deslocamentos, realizadas = []) {
   return { serie, ids };
 }
 
+// Passa uma única sessão da série para outro paciente, como a edição da sessão faz.
+async function trocarPaciente({ ids }, deslocamento, nome) {
+  const paciente = falha(
+    await admin.from("Paciente").insert({ owner: userId, nome, valor_sessao: 100 }).select("id").single(),
+  ).id;
+  falha(await admin.from("Sessao").update({ paciente }).eq("id", ids[deslocamento]));
+}
+
 // Quais dos deslocamentos criados ainda existem como sessão.
 async function restantes({ ids }) {
   const linhas = falha(await admin.from("Sessao").select("id").in("id", Object.values(ids)));
@@ -109,6 +117,12 @@ async function main() {
     const passada = await criarSerie("Passada Smoke", [-24, -17, -10, -3, 4, 11], [-10]);
     const futura = await criarSerie("Futura Smoke", [-3, 4, 11, 18]);
     const pelaLista = await criarSerie("Lista Smoke", [-10, -3, 4, 11]);
+    const comTroca = await criarSerie("Dona Smoke", [-3, 4, 11, 18]);
+    await trocarPaciente(comTroca, 11, "Visita Smoke");
+    const naTrocada = await criarSerie("Titular Smoke", [-3, 4, 11, 18]);
+    await trocarPaciente(naTrocada, 4, "Encaixe Smoke");
+    const listaComTroca = await criarSerie("Agenda Smoke", [-3, 4, 11]);
+    await trocarPaciente(listaComTroca, 4, "Hospede Smoke");
 
     const contexto = await browser.newContext({ viewport: { width: 1366, height: 900 } });
     const page = await contexto.newPage();
@@ -141,6 +155,29 @@ async function main() {
       await cancelarDaqui(futura.ids[11]);
       const sobrou = await restantes(futura);
       ok("não apaga o que vem antes da escolhida", sobrou === "-3 4", `sobraram: ${sobrou}`);
+    });
+
+    await cenario("série com uma sessão de outro paciente", async () => {
+      await cancelarDaqui(comTroca.ids[4]);
+      const sobrou = await restantes(comTroca);
+      ok("não apaga a sessão do outro paciente", sobrou === "-3 11", `sobraram: ${sobrou}`);
+      ok("a série do paciente cancelado fica desativada", (await ativa(comTroca)) === false);
+    });
+
+    await cenario("a partir da sessão do outro paciente", async () => {
+      await cancelarDaqui(naTrocada.ids[4]);
+      const sobrou = await restantes(naTrocada);
+      ok("apaga só as dele; as do dono da série ficam", sobrou === "-3 11 18", `sobraram: ${sobrou}`);
+      ok("a série do dono continua ativa", (await ativa(naTrocada)) === true);
+    });
+
+    await cenario("Recorrências com sessão de outro paciente", async () => {
+      await page.goto(`${BASE}/recorrencias`, { timeout: 60000 });
+      const cartao = page.locator(".card", { hasText: "Agenda Smoke" });
+      await cartao.getByRole("button", { name: "Cancelar recorrência" }).click();
+      await cartao.waitFor({ state: "detached", timeout: 60000 });
+      const sobrou = await restantes(listaComTroca);
+      ok("a sessão do outro paciente fica", sobrou === "-3 4", `sobraram: ${sobrou}`);
     });
 
     await cenario("pela tela de Recorrências", async () => {
