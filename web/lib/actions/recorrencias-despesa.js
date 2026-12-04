@@ -2,10 +2,11 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
+import { hojeISO } from "@/lib/periodo-agenda";
 
 export async function cancelarRecorrenciaDespesa(recorrenciaId) {
   const supabase = await createClient();
-  const hoje = new Date().toISOString().slice(0, 10);
+  const hoje = hojeISO();
 
   const { error: erroRecorrencia } = await supabase
     .from("RecorrenciaDespesa")

@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { buscarUsuarioAtual } from "@/lib/data/usuario";
 import { PLANOS } from "@/lib/planos";
+import { hojeISO } from "@/lib/periodo-agenda";
 
 export async function gerarRecibo(sessaoId) {
   const usuario = await buscarUsuarioAtual();
@@ -23,7 +24,7 @@ export async function gerarRecibo(sessaoId) {
     sessao: sessaoId,
     consultorio: sessao.Paciente.consultorio,
     paciente: sessao.paciente,
-    data_emissao: new Date().toISOString().slice(0, 10),
+    data_emissao: hojeISO(),
   });
 
   revalidatePath("/recibos");

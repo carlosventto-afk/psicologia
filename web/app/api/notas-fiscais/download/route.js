@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { hojeISO } from "@/lib/periodo-agenda";
 import { gerarPdfsDasNotas } from "@/lib/nfse-pdf";
 import { rebuscarDocumentos } from "@/lib/nfse-rebusca";
 import {
@@ -130,7 +131,7 @@ export async function GET(request) {
     zipados.push({ nome: "LEIA-ME.txt", conteudo: Buffer.from(linhas.join("\n"), "utf-8") });
   }
 
-  const nomeZip = unica ? nomeDe(notas[0], "zip") : `notas-fiscais-${new Date().toISOString().slice(0, 10)}.zip`;
+  const nomeZip = unica ? nomeDe(notas[0], "zip") : `notas-fiscais-${hojeISO()}.zip`;
   return new Response(montarZip(zipados), {
     headers: {
       ...cabecalhos,

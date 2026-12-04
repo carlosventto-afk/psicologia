@@ -37,7 +37,7 @@ export async function POST(request) {
     .eq("esgotado", true)
     .gte("created_at", desde24h);
 
-  const mensagem = `☀️ Resumo do PsiAgente — ${new Date().toLocaleDateString("pt-BR")}
+  const mensagem = `☀️ Resumo do PsiAgente — ${new Date().toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" })}
 
 Leads novos (24h): ${leadsNovos?.length ?? 0}
   · Cadastro: ${porOrigem.cadastro}

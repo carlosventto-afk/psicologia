@@ -27,8 +27,17 @@ export function calcularPeriodo(visao, dataBaseStr) {
   return { inicio: dataBaseStr, fim: dataBaseStr };
 }
 
-export function hojeISO() {
-  return new Date().toISOString().slice(0, 10);
+const FORMATO_HOJE = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Sao_Paulo",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+// "Hoje" é o dia em Brasília. O servidor roda em UTC, 3 horas à frente: pelo
+// relógio dele, depois das 21h já seria amanhã.
+export function hojeISO(agora = new Date()) {
+  return FORMATO_HOJE.format(agora);
 }
 
 export function somarDias(dataISO, deltaDias) {

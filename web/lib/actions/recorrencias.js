@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { mensagemBloqueioOu, primeiraCobrancaAberta } from "@/lib/cobranca";
+import { hojeISO } from "@/lib/periodo-agenda";
 
 // Devolve { error } (null em caso de sucesso). Nada e alterado se alguma
 // sessao a apagar estiver em cobranca aberta. `desde` e `paciente` são os da sessão
@@ -11,7 +12,7 @@ import { mensagemBloqueioOu, primeiraCobrancaAberta } from "@/lib/cobranca";
 // de hoje e para o paciente da série.
 export async function cancelarRecorrencia(recorrenciaId, { desde, paciente } = {}) {
   const supabase = await createClient();
-  const inicio = desde ?? new Date().toISOString().slice(0, 10);
+  const inicio = desde ?? hojeISO();
 
   const { data: serie, error: erroSerie } = await supabase
     .from("Recorrencia")
