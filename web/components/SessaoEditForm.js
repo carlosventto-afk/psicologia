@@ -204,7 +204,7 @@ export default function SessaoEditForm({ action, sessao, pacientes, tiposAtendim
                 <button type="button" onClick={() => confirmarEscolha(true)} className="btn-primary">
                   Sim, aplicar a todas as futuras
                 </button>
-                <button type="button" onClick={() => confirmarEscolha(false)} className="btn-secondary">
+                <button type="button" onClick={() => confirmarEscolha(false)} className="btn-outline">
                   Não, somente esta sessão
                 </button>
               </div>

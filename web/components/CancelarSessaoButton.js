@@ -56,7 +56,7 @@ export default function CancelarSessaoButton({ sessaoId, recorrenciaId, voltarPa
                     <button type="button" onClick={() => confirmar(true)} className="btn-danger">
                       Cancelar esta e todas as futuras
                     </button>
-                    <button type="button" onClick={() => confirmar(false)} className="btn-secondary">
+                    <button type="button" onClick={() => confirmar(false)} className="btn-outline">
                       Cancelar somente esta sessão
                     </button>
                   </div>
@@ -73,7 +73,7 @@ export default function CancelarSessaoButton({ sessaoId, recorrenciaId, voltarPa
                     <button type="button" onClick={() => confirmar(false)} className="btn-danger">
                       Sim, cancelar sessão
                     </button>
-                    <button type="button" onClick={() => setMostrarConfirmacao(false)} className="btn-secondary">
+                    <button type="button" onClick={() => setMostrarConfirmacao(false)} className="btn-outline">
                       Voltar
                     </button>
                   </div>
