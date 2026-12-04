@@ -42,3 +42,16 @@ test("nenhum código calcula o dia de hoje pelo relógio UTC", async () => {
   }
   assert.deepEqual(culpados.sort(), [], "use hojeISO() de lib/periodo-agenda.js");
 });
+
+// O banco também roda em UTC: current_date numa migration traz o mesmo defeito.
+test("migrations novas não calculam o dia de hoje pelo relógio UTC", async () => {
+  const { readFileSync, readdirSync } = await import("node:fs");
+  const pasta = new URL("../../supabase/migrations/", import.meta.url);
+  const culpadas = readdirSync(pasta)
+    .filter((nome) => nome >= "20261204000002") // as anteriores já foram aplicadas
+    .filter((nome) => {
+      const sql = readFileSync(new URL(nome, pasta), "utf8").replace(/--.*$/gm, "");
+      return /\bcurrent_date\b|now\(\)\s*::\s*date/i.test(sql);
+    });
+  assert.deepEqual(culpadas, [], "use (now() at time zone 'America/Sao_Paulo')::date");
+});
