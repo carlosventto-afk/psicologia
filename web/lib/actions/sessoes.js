@@ -88,7 +88,7 @@ export async function atualizarSessao(sessaoId, prevState, formData) {
 
   const { data: sessaoAntes, error: erroSessaoAntes } = await supabase
     .from("Sessao")
-    .select("data, horario, recorrencia_id, Realizado")
+    .select("data, horario, paciente, recorrencia_id, Realizado")
     .eq("id", sessaoId)
     .single();
 
@@ -125,6 +125,7 @@ export async function atualizarSessao(sessaoId, prevState, formData) {
       supabase,
       recorrenciaId: sessaoAntes.recorrencia_id,
       sessaoEditadaId: sessaoId,
+      paciente: sessaoAntes.paciente,
       dataAntiga: sessaoAntes.data,
       dataNova: novaData,
       horarioMudou: sessaoAntes.horario?.slice(0, 5) !== novoHorario.slice(0, 5),
@@ -152,7 +153,7 @@ export async function remarcarSessao(sessaoId, { data, horario, aplicarSerie }) 
   const supabase = await createClient();
   const { data: sessaoAntes, error: erroSessaoAntes } = await supabase
     .from("Sessao")
-    .select("data, horario, status, recorrencia_id, Realizado")
+    .select("data, horario, status, paciente, recorrencia_id, Realizado")
     .eq("id", sessaoId)
     .single();
 
@@ -182,6 +183,7 @@ export async function remarcarSessao(sessaoId, { data, horario, aplicarSerie }) 
       supabase,
       recorrenciaId: sessaoAntes.recorrencia_id,
       sessaoEditadaId: sessaoId,
+      paciente: sessaoAntes.paciente,
       dataAntiga: sessaoAntes.data,
       dataNova: data,
       horarioMudou: sessaoAntes.horario?.slice(0, 5) !== horario.slice(0, 5),
@@ -196,13 +198,16 @@ export async function remarcarSessao(sessaoId, { data, horario, aplicarSerie }) 
 }
 
 // Desloca e/ou atualiza o horário das demais sessões futuras e ainda não
-// realizadas da mesma recorrência — não recalcula a série do zero. Semanal e
-// quinzenal andam a mesma quantidade de dias; mensal vai para o novo dia do mês
-// (deslocarDataDaSerie). Devolve a mensagem de erro ou null.
+// realizadas do mesmo paciente na recorrência — não recalcula a série do zero.
+// Semanal e quinzenal andam a mesma quantidade de dias; mensal vai para o novo
+// dia do mês (deslocarDataDaSerie). `paciente` é o da sessão antes da alteração:
+// uma sessão da série pode ter sido passada para outro paciente, e a série só
+// muda de dia/horário quando o paciente é o dono dela. Devolve o erro ou null.
 async function propagarDataHorarioParaSerie({
   supabase,
   recorrenciaId,
   sessaoEditadaId,
+  paciente,
   dataAntiga,
   dataNova,
   horarioMudou,
@@ -215,7 +220,7 @@ async function propagarDataHorarioParaSerie({
   // Lida antes de mexer nas sessões: a frequência decide como elas se deslocam.
   const { data: recorrencia, error: erroRecorrencia } = await supabase
     .from("Recorrencia")
-    .select("frequencia, gerado_ate")
+    .select("frequencia, gerado_ate, paciente")
     .eq("id", recorrenciaId)
     .single();
 
@@ -223,13 +228,15 @@ async function propagarDataHorarioParaSerie({
 
   const troca = { frequencia: recorrencia.frequencia, de: dataAntiga, para: dataNova };
 
-  const { data: futuras, error } = await supabase
+  let consulta = supabase
     .from("Sessao")
     .select("id, data")
     .eq("recorrencia_id", recorrenciaId)
     .eq("Realizado", false)
     .gte("data", dataAntiga)
     .neq("id", sessaoEditadaId);
+  if (paciente != null) consulta = consulta.eq("paciente", paciente);
+  const { data: futuras, error } = await consulta;
 
   if (error || !futuras) return falhou;
 
@@ -243,6 +250,8 @@ async function propagarDataHorarioParaSerie({
       .eq("id", futura.id);
     if (erroFutura) return falhou;
   }
+
+  if (recorrencia.paciente != null && String(paciente) !== String(recorrencia.paciente)) return null;
 
   // O registro da série precisa acompanhar, senão as próximas sessões geradas
   // voltam para o dia e o horário antigos.
