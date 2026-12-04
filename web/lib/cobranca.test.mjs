@@ -18,6 +18,7 @@ import {
   valorMes,
   rotuloMes,
   hojeSaoPaulo,
+  textoDeCobranca,
   mesFiltroValido,
   cobrancaNoMes,
   textoBloqueioCobranca,
@@ -26,6 +27,7 @@ import {
   mensagemSessaoEmCobranca,
   gruposPorResponsavel,
   pacientePrincipal,
+  planoDeCobrancasDoMes,
 } from "./cobranca.js";
 
 test("textoBloqueioCobranca remove o prefixo ou devolve null", () => {
@@ -292,4 +294,96 @@ test("pacientePrincipal: paciente da sessao mais antiga, empate pelo menor id", 
     1
   );
   assert.equal(pacientePrincipal([]), null);
+});
+
+const grupo = (id, nome, responsaveis, sessoes) => ({
+  paciente: { id, nome },
+  responsaveis: responsaveis.map((r) => ({ id: r })),
+  sessoes,
+});
+
+test("planoDeCobrancasDoMes: um por paciente com um responsável, com total e sessões futuras", () => {
+  const plano = planoDeCobrancasDoMes(
+    [
+      grupo(1, "Ana", [10], [{ id: 1, data: "2026-12-01", saldo: 100.1 }, { id: 2, data: "2026-12-15", saldo: 100.2 }]),
+      grupo(2, "Bia", [11], [{ id: 3, data: "2026-12-04", saldo: 80 }]),
+    ],
+    "2026-12-04",
+  );
+  assert.deepEqual(plano.prontos.map((g) => g.paciente.id), [1, 2]);
+  assert.deepEqual(plano.deFora, []);
+  assert.equal(plano.qtdSessoes, 3);
+  assert.equal(plano.total, 280.3);
+  // A sessão de hoje não conta como futura.
+  assert.equal(plano.qtdFuturas, 1);
+});
+
+test("planoDeCobrancasDoMes: sem responsável ou com vários fica de fora, e não entra no total", () => {
+  const plano = planoDeCobrancasDoMes(
+    [
+      grupo(1, "Ana", [], [{ id: 1, data: "2026-11-01", saldo: 100 }]),
+      grupo(2, "Bia", [11, 12], [{ id: 2, data: "2026-11-02", saldo: 80 }]),
+      grupo(3, "Caio", [13], [{ id: 3, data: "2026-11-03", saldo: 50 }]),
+    ],
+    "2026-12-04",
+  );
+  assert.deepEqual(plano.prontos.map((g) => g.paciente.id), [3]);
+  assert.deepEqual(plano.deFora, [
+    { id: 1, nome: "Ana", motivo: "sem responsável financeiro" },
+    { id: 2, nome: "Bia", motivo: "mais de um responsável financeiro" },
+  ]);
+  assert.equal(plano.total, 50);
+  assert.equal(plano.qtdSessoes, 1);
+  assert.equal(plano.qtdFuturas, 0);
+});
+
+const cobrancaDeExemplo = (extra = {}) => ({
+  paciente: { id: 7 },
+  valor_total: 250.5,
+  nomes_pacientes: ["Paciente Alfa"],
+  ResponsavelFinanceiro: { id: 1, nome: "Paciente Alfa", paciente_vinculado: 7 },
+  sessoes: [
+    { data: "2026-10-05", horario: "10:00:00", valor: 100, pacienteNome: "Paciente Alfa" },
+    { data: "2026-10-12", horario: "10:00:00", valor: 150.5, pacienteNome: "Paciente Alfa" },
+  ],
+  ...extra,
+});
+
+test("textoDeCobranca: datas, valor de cada atendimento e total", () => {
+  assert.equal(
+    textoDeCobranca(cobrancaDeExemplo()),
+    [
+      "Olá! Tudo bem?",
+      "",
+      "Seguem os atendimentos para pagamento:",
+      "",
+      "• 05/10/2026 - R$ 100,00",
+      "• 12/10/2026 - R$ 150,50",
+      "",
+      "*Total: R$ 250,50*",
+      "",
+      "Qualquer dúvida, estou à disposição.",
+    ].join("\n"),
+  );
+});
+
+test("textoDeCobranca: quando quem paga é outra pessoa, diz de quem são os atendimentos", () => {
+  const texto = textoDeCobranca(
+    cobrancaDeExemplo({ ResponsavelFinanceiro: { id: 2, nome: "Resp Alfa", paciente_vinculado: null } }),
+  );
+  assert.ok(texto.includes("Seguem os atendimentos de Paciente Alfa para pagamento:"), texto);
+});
+
+test("textoDeCobranca: cobrança conjunta nomeia o paciente em cada linha", () => {
+  const texto = textoDeCobranca(
+    cobrancaDeExemplo({
+      nomes_pacientes: ["Ana", "Bia", "Caio"],
+      sessoes: [
+        { data: "2026-10-05", valor: 100, pacienteNome: "Ana" },
+        { data: "2026-10-06", valor: 150.5, pacienteNome: "Bia" },
+      ],
+    }),
+  );
+  assert.ok(texto.includes("Seguem os atendimentos de Ana, Bia e Caio para pagamento:"), texto);
+  assert.ok(texto.includes("• 05/10/2026 - Ana - R$ 100,00\n• 06/10/2026 - Bia - R$ 150,50"), texto);
 });

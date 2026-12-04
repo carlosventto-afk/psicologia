@@ -3,6 +3,8 @@
 // (funcoes criar_cobranca / receber_cobranca); aqui servem a tela.
 // Dinheiro e somado em centavos inteiros pra evitar erro de ponto flutuante.
 
+import { formatarMoeda } from "./formatar-moeda.js";
+
 const paraCentavos = (v) => Math.round(Number(v ?? 0) * 100) || 0;
 
 function saldoEmCentavos(sessao) {
@@ -81,6 +83,65 @@ export function agruparPendenciasPorPaciente(sessoes) {
       })),
     }))
     .sort((a, b) => String(a.paciente.nome).localeCompare(String(b.paciente.nome), "pt-BR"));
+}
+
+// O que o botao "gerar todas" vai criar a partir das pendencias do mes: uma
+// cobranca por paciente, com todas as sessoes pendentes. Fica de fora quem
+// precisa de uma escolha (varios responsaveis) ou nao tem responsavel.
+// hoje: "YYYY-MM-DD"; sessoes depois disso ainda nao aconteceram.
+export function planoDeCobrancasDoMes(grupos, hoje) {
+  const prontos = [];
+  const deFora = [];
+  for (const g of grupos ?? []) {
+    const qtd = (g.responsaveis ?? []).length;
+    if (qtd === 1) {
+      prontos.push(g);
+      continue;
+    }
+    deFora.push({
+      id: g.paciente.id,
+      nome: g.paciente.nome,
+      motivo: qtd === 0 ? "sem responsável financeiro" : "mais de um responsável financeiro",
+    });
+  }
+  const sessoes = prontos.flatMap((g) => g.sessoes);
+  return {
+    prontos,
+    deFora,
+    qtdSessoes: sessoes.length,
+    total: totalSelecionado(sessoes, sessoes.map((s) => s.id)),
+    qtdFuturas: sessoes.filter((s) => s.data > hoje).length,
+  };
+}
+
+const listarNomes = (nomes) =>
+  nomes.length > 1 ? `${nomes.slice(0, -1).join(", ")} e ${nomes[nomes.length - 1]}` : (nomes[0] ?? "");
+
+const diaMesAno = (iso) => String(iso ?? "").slice(0, 10).split("-").reverse().join("/");
+
+// Mensagem para o psicologo colar no WhatsApp de quem paga: cada atendimento com
+// data e valor, e o total. Os asteriscos sao o negrito do WhatsApp. Nomeia o
+// paciente quando quem paga e outra pessoa ou a cobranca junta varios.
+export function textoDeCobranca(cobranca) {
+  const nomes = cobranca.nomes_pacientes ?? [];
+  const conjunta = nomes.length > 1;
+  const vinculado = cobranca.ResponsavelFinanceiro?.paciente_vinculado;
+  const pagaOProprio = !conjunta && vinculado != null && Number(vinculado) === Number(cobranca.paciente?.id);
+  const deQuem = pagaOProprio || nomes.length === 0 ? "" : ` de ${listarNomes(nomes)}`;
+
+  return [
+    "Olá! Tudo bem?",
+    "",
+    `Seguem os atendimentos${deQuem} para pagamento:`,
+    "",
+    ...(cobranca.sessoes ?? []).map((s) =>
+      ["• " + diaMesAno(s.data), conjunta ? s.pacienteNome : null, formatarMoeda(s.valor)].filter(Boolean).join(" - "),
+    ),
+    "",
+    `*Total: ${formatarMoeda(cobranca.valor_total)}*`,
+    "",
+    "Qualquer dúvida, estou à disposição.",
+  ].join("\n");
 }
 
 // Mesma regra do recebimento em lote: um unico responsavel vinculado e usado

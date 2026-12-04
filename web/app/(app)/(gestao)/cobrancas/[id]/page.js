@@ -7,7 +7,8 @@ import ReceberCobrancaForm from "@/components/ReceberCobrancaForm";
 import CancelarCobrancaBotao from "@/components/CancelarCobrancaBotao";
 import NotaCobrancaStatus from "@/components/NotaCobrancaStatus";
 import EmitirNotaCobrancaBotao from "@/components/EmitirNotaCobrancaBotao";
-import { hojeSaoPaulo } from "@/lib/cobranca";
+import TextoCobrancaCopiar from "@/components/TextoCobrancaCopiar";
+import { hojeSaoPaulo, textoDeCobranca } from "@/lib/cobranca";
 import { rotuloBotaoNota } from "@/lib/nota-fiscal";
 import SituacaoCobrancaBadge, { ROTULOS_DOCUMENTO, dataBR } from "@/components/SituacaoCobrancaBadge";
 
@@ -39,6 +40,8 @@ export default async function PaginaCobranca({ params }) {
     }
   }
   const nomeConta = rec ? contas.find((c) => c.id === rec.conta)?.nome : null;
+  // Só a cobrança aberta é para enviar: recebida ou cancelada não se cobra.
+  const mensagem = aberta && cobranca.sessoes.length > 0 ? textoDeCobranca(cobranca) : null;
 
   return (
     <div className="space-y-6">
@@ -96,6 +99,8 @@ export default async function PaginaCobranca({ params }) {
           </div>
         )}
       </div>
+
+      {mensagem && <TextoCobrancaCopiar key={mensagem} texto={mensagem} />}
 
       {recebida && (
         <div className="card space-y-1 p-4 text-sm">
