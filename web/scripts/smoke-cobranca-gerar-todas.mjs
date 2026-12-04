@@ -25,6 +25,8 @@ const falha = (r) => {
 let userId = null;
 const pac = {};
 const sessao = {};
+let anterior = null; // cobrança que já existia: não pode entrar no lote
+let usuario = null; // cliente autenticado como o profissional de teste
 
 async function paciente(chave, extra = {}) {
   pac[chave] = falha(
@@ -93,10 +95,13 @@ const cobrancas = async () =>
   falha(
     await admin
       .from("Cobranca")
-      .select("paciente, valor_total, tipo_documento, emissao_por, periodo_referencia, CobrancaSessao(sessao, ativa)")
+      .select("id, situacao, paciente, valor_total, tipo_documento, emissao_por, periodo_referencia, CobrancaSessao(sessao, ativa)")
       .eq("owner", userId)
+      .neq("id", anterior ?? 0)
       .order("id"),
   );
+const abertas = async () => (await cobrancas()).filter((c) => c.situacao === "aberta");
+const situacaoDe = async (id) => falha(await admin.from("Cobranca").select("situacao").eq("id", id).single()).situacao;
 
 async function main() {
   const browser = await chromium.launch();
@@ -125,6 +130,25 @@ async function main() {
     await criarSessao("davi1", "Davi", "2026-10-08", 60);
     await criarSessao("eva1", "Eva", "2026-10-09", 70, "Cancelada");
     await criarSessao("anaFutura", "Ana", "2027-03-08", 100);
+    await paciente("Fabi");
+    await responsaveis("Fabi", 1);
+    await criarSessao("fabi1", "Fabi", "2026-10-10", 90);
+
+    usuario = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY, {
+      auth: { persistSession: false },
+    });
+    falha(await usuario.auth.signInWithPassword({ email, password: senha }));
+    const { responsavel } = falha(
+      await admin.from("PacienteResponsavelFinanceiro").select("responsavel").eq("paciente", pac.Fabi).single(),
+    );
+    anterior = Number(
+      falha(
+        await usuario.rpc("criar_cobranca", {
+          p_paciente: pac.Fabi, p_sessoes: [sessao.fabi1], p_tipo_documento: "recibo",
+          p_periodo: "2026-10-01", p_responsavel: responsavel, p_emissao_por: null,
+        }),
+      ),
+    );
 
     const errosJs = [];
     const contexto = await browser.newContext({ viewport: { width: 1366, height: 900 } });
@@ -171,10 +195,27 @@ async function main() {
         ["caio1", "davi1", "eva1", "anaFutura"].every((s) => !vinculadas.has(String(sessao[s]))));
     });
 
+    const desfazer = quadro.getByRole("button", { name: "Desfazer" });
+    const rotuloDoBotao = async () => (await botao.innerText()).replace(/\s+/g, " ");
+
+    await cenario("desfazer o lote", async () => {
+      await desfazer.click();
+      await quadro.getByText("2 cobranças desfeitas").waitFor({ timeout: 60000 });
+      const lista = await cobrancas();
+      ok("as duas ficam canceladas, sem sessão presa",
+        lista.length === 2 && lista.every((c) => c.situacao === "cancelada" && c.CobrancaSessao.every((v) => !v.ativa)));
+      ok("a cobrança que já existia continua aberta", (await situacaoDe(anterior)) === "aberta");
+      ok("o botão de gerar volta com o mesmo total", (await rotuloDoBotao()) === "Gerar 2 cobranças · R$ 280,00");
+      ok("não oferece desfazer de novo", (await desfazer.count()) === 0);
+      await botao.click();
+      await quadro.getByText("2 cobranças criadas").waitFor({ timeout: 60000 });
+      ok("dá para gerar de novo e desfazer o novo lote", (await abertas()).length === 2 && (await desfazer.count()) === 1);
+    });
+
     await cenario("sem duplicar", async () => {
       await abrir("2026-10");
       ok("não há mais o que gerar", (await botao.count()) === 0);
-      ok("continuam duas", (await cobrancas()).length === 2);
+      ok("continuam duas abertas", (await abertas()).length === 2);
     });
 
     await cenario("mês que não terminou", async () => {
@@ -182,6 +223,19 @@ async function main() {
       ok("avisa que há sessões que ainda não aconteceram", (await quadro.innerText()).includes("1 sessão que ainda não aconteceu"));
       const rotulo = (await botao.innerText()).replace(/\s+/g, " ");
       ok("singular no botão", rotulo === "Gerar 1 cobrança · R$ 100,00", rotulo);
+    });
+
+    await cenario("desfazer o que já não está aberto", async () => {
+      await abrir("2027-03");
+      await botao.click();
+      await quadro.getByText("1 cobrança criada").waitFor({ timeout: 60000 });
+      const nova = (await abertas()).find((c) => c.periodo_referencia === "2027-03-01");
+      falha(await usuario.rpc("cancelar_cobranca", { p_cobranca: Number(nova.id) }));
+      await desfazer.click();
+      await quadro.getByText("Não foi possível desfazer").waitFor({ timeout: 60000 });
+      const texto = await quadro.innerText();
+      ok("diz qual cobrança e por quê", texto.includes(`#${nova.id}`) && texto.includes("Só é possível cancelar cobrança aberta"),
+        texto.replace(/\s+/g, " "));
     });
 
     await cenario("no celular", async () => {

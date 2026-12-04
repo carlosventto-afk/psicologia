@@ -40,6 +40,23 @@ export default function MeusDadosForm({ action, usuario }) {
         <input id="contato" name="contato" type="text" defaultValue={usuario?.contato ?? ""} className="field" />
       </div>
 
+      <div>
+        <label htmlFor="chave_pix" className="block text-sm font-semibold text-navy">
+          Chave PIX
+        </label>
+        <input
+          id="chave_pix"
+          name="chave_pix"
+          type="text"
+          maxLength={140}
+          defaultValue={usuario?.chave_pix ?? ""}
+          className="field"
+        />
+        <p className="text-xs text-muted mt-1">
+          Entra no texto de cobrança que você copia para enviar. Deixe em branco para não incluir.
+        </p>
+      </div>
+
       <fieldset className="space-y-3 border-t border-border pt-4">
         <legend className="text-sm font-semibold text-navy px-0">Envio automático por e-mail</legend>
         <div>

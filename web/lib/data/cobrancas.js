@@ -115,7 +115,7 @@ export async function buscarCobranca(id) {
   const { data, error } = await supabase
     .from("Cobranca")
     .select(
-      "id, created_at, paciente, valor_total, tipo_documento, situacao, periodo_referencia, recebida_em, responsavel_financeiro, emissao_por, nota_pendencia, Paciente(id, nome, apelido, documento), ResponsavelFinanceiro:responsavel_financeiro(id, nome, paciente_vinculado), Recebimento:recebimento(id, data_recebimento, valor_total, forma_pagamento, conta), CobrancaSessao(id, ativa, valor, Sessao(id, data, horario, Paciente(nome)))"
+      "id, owner, created_at, paciente, valor_total, tipo_documento, situacao, periodo_referencia, recebida_em, responsavel_financeiro, emissao_por, nota_pendencia, Paciente(id, nome, apelido, documento), ResponsavelFinanceiro:responsavel_financeiro(id, nome, paciente_vinculado), Recebimento:recebimento(id, data_recebimento, valor_total, forma_pagamento, conta), CobrancaSessao(id, ativa, valor, Sessao(id, data, horario, Paciente(nome)))"
     )
     .eq("id", id)
     .maybeSingle();
@@ -135,8 +135,17 @@ export async function buscarCobranca(id) {
     recebimentoId: recebimento ? Number(recebimento.id) : null,
   });
 
+  // Chave PIX de quem e dono da cobranca, para o texto que vai ao paciente. Sem
+  // ela (ou se a leitura falhar) o texto sai sem a chave.
+  let chavePix = null;
+  if (base.situacao === "aberta") {
+    const { data: dono } = await supabase.from("Usuarios").select("chave_pix").eq("id_user", base.owner).maybeSingle();
+    chavePix = dono?.chave_pix ?? null;
+  }
+
   return {
     ...base,
+    chavePix,
     notas,
     valor_total: Number(base.valor_total),
     paciente: normalizarIds(paciente, ["id"]),

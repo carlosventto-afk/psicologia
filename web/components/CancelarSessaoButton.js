@@ -48,8 +48,8 @@ export default function CancelarSessaoButton({ sessaoId, recorrenciaId, voltarPa
                     <h2 className="text-base font-semibold text-navy">Cancelar esta sessão?</h2>
                     <p className="text-sm text-muted mt-1">
                       Esta sessão faz parte de uma recorrência. Deseja cancelar somente esta sessão, ou esta e todas as
-                      que vêm depois dela na série? Isso inclui datas que já passaram sem registro de realização; as
-                      realizadas ficam. Essa ação não pode ser desfeita.
+                      que vêm depois dela na série, deste paciente? Isso inclui datas que já passaram sem registro de
+                      realização; as realizadas ficam. Essa ação não pode ser desfeita.
                     </p>
                   </div>
                   <div className="flex flex-col gap-2">

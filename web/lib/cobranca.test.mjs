@@ -387,3 +387,18 @@ test("textoDeCobranca: cobrança conjunta nomeia o paciente em cada linha", () =
   assert.ok(texto.includes("Seguem os atendimentos de Ana, Bia e Caio para pagamento:"), texto);
   assert.ok(texto.includes("• 05/10/2026 - Ana - R$ 100,00\n• 06/10/2026 - Bia - R$ 150,50"), texto);
 });
+
+test("textoDeCobranca: com chave PIX cadastrada, ela vai depois do total, em linha própria", () => {
+  const texto = textoDeCobranca(cobrancaDeExemplo(), { chavePix: "  pix-ficticio@example.invalid  " });
+  assert.ok(
+    texto.includes("*Total: R$ 250,50*\n\nChave PIX:\npix-ficticio@example.invalid\n\nQualquer dúvida"),
+    texto,
+  );
+});
+
+test("textoDeCobranca: chave vazia não deixa linha sobrando", () => {
+  const semNada = textoDeCobranca(cobrancaDeExemplo());
+  for (const chavePix of [null, "", "   "]) {
+    assert.equal(textoDeCobranca(cobrancaDeExemplo(), { chavePix }), semNada);
+  }
+});

@@ -121,8 +121,10 @@ const diaMesAno = (iso) => String(iso ?? "").slice(0, 10).split("-").reverse().j
 
 // Mensagem para o psicologo colar no WhatsApp de quem paga: cada atendimento com
 // data e valor, e o total. Os asteriscos sao o negrito do WhatsApp. Nomeia o
-// paciente quando quem paga e outra pessoa ou a cobranca junta varios.
-export function textoDeCobranca(cobranca) {
+// paciente quando quem paga e outra pessoa ou a cobranca junta varios. A chave PIX,
+// se houver, vai em linha propria para ser facil de selecionar.
+export function textoDeCobranca(cobranca, { chavePix } = {}) {
+  const chave = String(chavePix ?? "").trim();
   const nomes = cobranca.nomes_pacientes ?? [];
   const conjunta = nomes.length > 1;
   const vinculado = cobranca.ResponsavelFinanceiro?.paciente_vinculado;
@@ -140,6 +142,7 @@ export function textoDeCobranca(cobranca) {
     "",
     `*Total: ${formatarMoeda(cobranca.valor_total)}*`,
     "",
+    ...(chave ? ["Chave PIX:", chave, ""] : []),
     "Qualquer dúvida, estou à disposição.",
   ].join("\n");
 }

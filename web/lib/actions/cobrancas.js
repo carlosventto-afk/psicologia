@@ -184,7 +184,7 @@ export async function gerarCobrancasDaCompetencia(prevState, formData) {
   }
 
   const supabase = await createClient();
-  let criadas = 0;
+  const ids = [];
   const falhas = [];
   // Cada cobranca em sua propria transacao: uma falha nao aborta as outras.
   for (const g of plano.prontos) {
@@ -197,7 +197,7 @@ export async function gerarCobrancasDaCompetencia(prevState, formData) {
       emissaoPor: g.emissaoPorPadrao,
     });
     if (r.error) falhas.push({ pacienteId: g.paciente.id, nome: g.paciente.nome, error: r.error });
-    else criadas += 1;
+    else ids.push(r.id);
   }
 
   revalidatePath("/cobrancas/nova");
@@ -206,7 +206,34 @@ export async function gerarCobrancasDaCompetencia(prevState, formData) {
   revalidatePath("/financeiro");
   for (const g of plano.prontos) revalidatePath(`/pacientes/${g.paciente.id}`);
 
-  return { criadas, falhas };
+  return { criadas: ids.length, ids, falhas };
+}
+
+// Desfaz o lote que acabou de ser gerado: cancela so as cobrancas informadas. A
+// funcao do banco confere o dono e recusa a que nao estiver mais aberta.
+export async function desfazerCobrancasGeradas(prevState, formData) {
+  const ids = [...new Set(formData.getAll("cobranca_id").map(Number).filter(Boolean))];
+  if (ids.length === 0) return { error: "Não há cobranças para desfazer." };
+
+  const supabase = await createClient();
+  const { data: cobrancas } = await supabase.from("Cobranca").select("paciente").in("id", ids);
+
+  let desfeitas = 0;
+  const falhas = [];
+  for (const id of ids) {
+    const { error } = await supabase.rpc("cancelar_cobranca", { p_cobranca: id });
+    if (error) falhas.push({ id, error: mensagemErroCobranca(error) });
+    else desfeitas += 1;
+  }
+
+  revalidatePath("/cobrancas/nova");
+  revalidatePath("/cobrancas");
+  revalidatePath("/agenda");
+  revalidatePath("/financeiro");
+  for (const c of cobrancas ?? []) revalidatePath(`/pacientes/${c.paciente}`);
+
+  // `lote` diz a tela a qual geracao este resultado pertence.
+  return { lote: ids.join(","), desfeitas, falhas };
 }
 
 // Emissão automática depois do recebimento. Nunca altera o resultado do recebimento:
