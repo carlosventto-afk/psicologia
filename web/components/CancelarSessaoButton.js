@@ -47,15 +47,16 @@ export default function CancelarSessaoButton({ sessaoId, recorrenciaId, voltarPa
                   <div>
                     <h2 className="text-base font-semibold text-navy">Cancelar esta sessão?</h2>
                     <p className="text-sm text-muted mt-1">
-                      Esta sessão faz parte de uma recorrência. Deseja cancelar somente esta sessão ou também todas as
-                      sessões futuras da série? Essa ação não pode ser desfeita.
+                      Esta sessão faz parte de uma recorrência. Deseja cancelar somente esta sessão, ou esta e todas as
+                      que vêm depois dela na série? Isso inclui datas que já passaram sem registro de realização; as
+                      realizadas ficam. Essa ação não pode ser desfeita.
                     </p>
                   </div>
                   <div className="flex flex-col gap-2">
                     <button type="button" onClick={() => confirmar(true)} className="btn-danger">
                       Cancelar esta e todas as futuras
                     </button>
-                    <button type="button" onClick={() => confirmar(false)} className="btn-secondary">
+                    <button type="button" onClick={() => confirmar(false)} className="btn-outline">
                       Cancelar somente esta sessão
                     </button>
                   </div>
@@ -72,7 +73,7 @@ export default function CancelarSessaoButton({ sessaoId, recorrenciaId, voltarPa
                     <button type="button" onClick={() => confirmar(false)} className="btn-danger">
                       Sim, cancelar sessão
                     </button>
-                    <button type="button" onClick={() => setMostrarConfirmacao(false)} className="btn-secondary">
+                    <button type="button" onClick={() => setMostrarConfirmacao(false)} className="btn-outline">
                       Voltar
                     </button>
                   </div>
