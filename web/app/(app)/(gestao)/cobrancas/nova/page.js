@@ -1,7 +1,15 @@
 import Link from "next/link";
-import { intervaloDoMes, mesDoParametro, valorMes, rotuloMes } from "@/lib/cobranca";
+import {
+  intervaloDoMes,
+  mesDoParametro,
+  valorMes,
+  rotuloMes,
+  planoDeCobrancasDoMes,
+  hojeSaoPaulo,
+} from "@/lib/cobranca";
 import { listarPacientesComPendencias } from "@/lib/data/cobrancas";
-import { criarCobrancasDoMes } from "@/lib/actions/cobrancas";
+import { criarCobrancasDoMes, gerarCobrancasDaCompetencia } from "@/lib/actions/cobrancas";
+import GerarTodasCobrancas from "@/components/GerarTodasCobrancas";
 import NovaCobrancaMesForm from "@/components/NovaCobrancaMesForm";
 
 export default async function PaginaNovaCobranca({ searchParams }) {
@@ -9,6 +17,7 @@ export default async function PaginaNovaCobranca({ searchParams }) {
   const mes = mesDoParametro(mesParam);
   const { inicio, fim } = intervaloDoMes(mes.ano, mes.mes);
   const pacientes = await listarPacientesComPendencias({ inicio, fim });
+  const plano = planoDeCobrancasDoMes(pacientes, hojeSaoPaulo());
 
   return (
     <div className="space-y-4">
@@ -28,6 +37,18 @@ export default async function PaginaNovaCobranca({ searchParams }) {
           Carregar
         </button>
       </form>
+
+      <GerarTodasCobrancas
+        key={`gerar-${valorMes(mes)}`}
+        action={gerarCobrancasDaCompetencia}
+        mes={valorMes(mes)}
+        rotuloMes={rotuloMes(mes)}
+        qtdCobrancas={plano.prontos.length}
+        qtdSessoes={plano.qtdSessoes}
+        total={plano.total}
+        qtdFuturas={plano.qtdFuturas}
+        deFora={plano.deFora}
+      />
 
       <NovaCobrancaMesForm
         key={valorMes(mes)}

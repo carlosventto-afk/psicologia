@@ -83,6 +83,35 @@ export function agruparPendenciasPorPaciente(sessoes) {
     .sort((a, b) => String(a.paciente.nome).localeCompare(String(b.paciente.nome), "pt-BR"));
 }
 
+// O que o botao "gerar todas" vai criar a partir das pendencias do mes: uma
+// cobranca por paciente, com todas as sessoes pendentes. Fica de fora quem
+// precisa de uma escolha (varios responsaveis) ou nao tem responsavel.
+// hoje: "YYYY-MM-DD"; sessoes depois disso ainda nao aconteceram.
+export function planoDeCobrancasDoMes(grupos, hoje) {
+  const prontos = [];
+  const deFora = [];
+  for (const g of grupos ?? []) {
+    const qtd = (g.responsaveis ?? []).length;
+    if (qtd === 1) {
+      prontos.push(g);
+      continue;
+    }
+    deFora.push({
+      id: g.paciente.id,
+      nome: g.paciente.nome,
+      motivo: qtd === 0 ? "sem responsável financeiro" : "mais de um responsável financeiro",
+    });
+  }
+  const sessoes = prontos.flatMap((g) => g.sessoes);
+  return {
+    prontos,
+    deFora,
+    qtdSessoes: sessoes.length,
+    total: totalSelecionado(sessoes, sessoes.map((s) => s.id)),
+    qtdFuturas: sessoes.filter((s) => s.data > hoje).length,
+  };
+}
+
 // Mesma regra do recebimento em lote: um unico responsavel vinculado e usado
 // automaticamente; com varios, o usuario precisa escolher um deles.
 export function escolherResponsavel(responsaveis, escolhidoId) {

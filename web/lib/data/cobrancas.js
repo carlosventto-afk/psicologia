@@ -191,15 +191,26 @@ export async function listarSessoesElegiveis(pacienteId, intervalo) {
 
 export async function listarPacientesComPendencias(intervalo) {
   const supabase = await createClient();
-  let query = supabase
-    .from("Sessao")
-    .select(`${CAMPOS_SESSAO}, Paciente!inner(id, nome, apelido, documento, ativo, nota_por_sessao)`)
-    .order("data")
-    .order("horario");
-  query = aplicarIntervalo(query, intervalo);
 
-  const { data, error } = await query;
-  if (error) throw new Error(error.message);
+  // Em paginas: o Supabase devolve no maximo 1000 linhas, e "gerar todas" nao
+  // pode deixar sessao de fora sem avisar.
+  const POR_PAGINA = 1000;
+  const data = [];
+  for (let de = 0; ; de += POR_PAGINA) {
+    let query = supabase
+      .from("Sessao")
+      .select(`${CAMPOS_SESSAO}, Paciente!inner(id, nome, apelido, documento, ativo, nota_por_sessao)`)
+      .order("data")
+      .order("horario")
+      .order("id")
+      .range(de, de + POR_PAGINA - 1);
+    query = aplicarIntervalo(query, intervalo);
+
+    const { data: pagina, error } = await query;
+    if (error) throw new Error(error.message);
+    data.push(...pagina);
+    if (pagina.length < POR_PAGINA) break;
+  }
 
   const sessoes = data.map((s) => ({
     ...prepararSessao(s),

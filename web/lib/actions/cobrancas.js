@@ -5,7 +5,17 @@ import { after } from "next/server";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { listarResponsaveisDoPaciente } from "@/lib/data/responsaveis-financeiros";
-import { escolherResponsavel, mensagemErroCobranca, gruposPorResponsavel, pacientePrincipal } from "@/lib/cobranca";
+import { listarPacientesComPendencias } from "@/lib/data/cobrancas";
+import {
+  escolherResponsavel,
+  mensagemErroCobranca,
+  gruposPorResponsavel,
+  pacientePrincipal,
+  mesFiltroValido,
+  intervaloDoMes,
+  planoDeCobrancasDoMes,
+  hojeSaoPaulo,
+} from "@/lib/cobranca";
 import { emitirEEntregarCobranca } from "@/lib/nfse-emitir-entregar";
 import { resolverEmissaoPor } from "@/lib/nota-fiscal";
 
@@ -156,6 +166,47 @@ export async function criarCobrancasDoMes(prevState, formData) {
   for (const id of pacienteIds) revalidatePath(`/pacientes/${id}`);
 
   return { criadas, falhas, juntadas: grupos.length };
+}
+
+// Um clique: uma cobranca por paciente com tudo o que esta pendente na
+// competencia. O formulario so manda o mes; o que cobrar e recalculado aqui.
+export async function gerarCobrancasDaCompetencia(prevState, formData) {
+  const mes = mesFiltroValido(formData.get("mes"));
+  if (!mes) return { error: "Competência inválida." };
+  const [ano, numero] = mes.split("-").map(Number);
+  const { inicio, fim } = intervaloDoMes(ano, numero);
+
+  let plano;
+  try {
+    plano = planoDeCobrancasDoMes(await listarPacientesComPendencias({ inicio, fim }), hojeSaoPaulo());
+  } catch {
+    return { error: "Não foi possível carregar as sessões pendentes." };
+  }
+
+  const supabase = await createClient();
+  let criadas = 0;
+  const falhas = [];
+  // Cada cobranca em sua propria transacao: uma falha nao aborta as outras.
+  for (const g of plano.prontos) {
+    const r = await criarUma(supabase, {
+      pacienteId: g.paciente.id,
+      sessaoIds: g.sessaoIds,
+      tipoDocumento: g.tipoDocumentoPadrao,
+      periodo: inicio,
+      responsavelEscolhido: null,
+      emissaoPor: g.emissaoPorPadrao,
+    });
+    if (r.error) falhas.push({ pacienteId: g.paciente.id, nome: g.paciente.nome, error: r.error });
+    else criadas += 1;
+  }
+
+  revalidatePath("/cobrancas/nova");
+  revalidatePath("/cobrancas");
+  revalidatePath("/agenda");
+  revalidatePath("/financeiro");
+  for (const g of plano.prontos) revalidatePath(`/pacientes/${g.paciente.id}`);
+
+  return { criadas, falhas };
 }
 
 // Emissão automática depois do recebimento. Nunca altera o resultado do recebimento:

@@ -26,6 +26,7 @@ import {
   mensagemSessaoEmCobranca,
   gruposPorResponsavel,
   pacientePrincipal,
+  planoDeCobrancasDoMes,
 } from "./cobranca.js";
 
 test("textoBloqueioCobranca remove o prefixo ou devolve null", () => {
@@ -292,4 +293,45 @@ test("pacientePrincipal: paciente da sessao mais antiga, empate pelo menor id", 
     1
   );
   assert.equal(pacientePrincipal([]), null);
+});
+
+const grupo = (id, nome, responsaveis, sessoes) => ({
+  paciente: { id, nome },
+  responsaveis: responsaveis.map((r) => ({ id: r })),
+  sessoes,
+});
+
+test("planoDeCobrancasDoMes: um por paciente com um responsável, com total e sessões futuras", () => {
+  const plano = planoDeCobrancasDoMes(
+    [
+      grupo(1, "Ana", [10], [{ id: 1, data: "2026-12-01", saldo: 100.1 }, { id: 2, data: "2026-12-15", saldo: 100.2 }]),
+      grupo(2, "Bia", [11], [{ id: 3, data: "2026-12-04", saldo: 80 }]),
+    ],
+    "2026-12-04",
+  );
+  assert.deepEqual(plano.prontos.map((g) => g.paciente.id), [1, 2]);
+  assert.deepEqual(plano.deFora, []);
+  assert.equal(plano.qtdSessoes, 3);
+  assert.equal(plano.total, 280.3);
+  // A sessão de hoje não conta como futura.
+  assert.equal(plano.qtdFuturas, 1);
+});
+
+test("planoDeCobrancasDoMes: sem responsável ou com vários fica de fora, e não entra no total", () => {
+  const plano = planoDeCobrancasDoMes(
+    [
+      grupo(1, "Ana", [], [{ id: 1, data: "2026-11-01", saldo: 100 }]),
+      grupo(2, "Bia", [11, 12], [{ id: 2, data: "2026-11-02", saldo: 80 }]),
+      grupo(3, "Caio", [13], [{ id: 3, data: "2026-11-03", saldo: 50 }]),
+    ],
+    "2026-12-04",
+  );
+  assert.deepEqual(plano.prontos.map((g) => g.paciente.id), [3]);
+  assert.deepEqual(plano.deFora, [
+    { id: 1, nome: "Ana", motivo: "sem responsável financeiro" },
+    { id: 2, nome: "Bia", motivo: "mais de um responsável financeiro" },
+  ]);
+  assert.equal(plano.total, 50);
+  assert.equal(plano.qtdSessoes, 1);
+  assert.equal(plano.qtdFuturas, 0);
 });
