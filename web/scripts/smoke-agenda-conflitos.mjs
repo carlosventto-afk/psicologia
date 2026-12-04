@@ -101,7 +101,16 @@ async function main() {
       await page.getByRole("heading", { name: "Atendimentos em conflito" }).waitFor({ timeout: 60000 });
     };
 
+    // Texto do botão na Agenda, sem espaços ("Conflitos" ou "Conflitos3").
+    const rotuloDoBotao = async () => {
+      await page.goto(`${BASE}/agenda`, { timeout: 60000 });
+      await page.waitForLoadState("networkidle");
+      return (await page.getByRole("link", { name: /^Conflitos/ }).innerText()).replace(/\s+/g, "");
+    };
+
     await cenario("sem conflitos", async () => {
+      const rotulo = await rotuloDoBotao();
+      ok("sem conflito o botão não mostra número", rotulo === "Conflitos", rotulo);
       await abrirConflitos();
       ok("o botão da Agenda abre a lista", true);
       ok("avisa quando não há conflito", await page.getByText("Nenhum horário em conflito de hoje em diante.").isVisible());
@@ -125,6 +134,8 @@ async function main() {
     );
 
     await cenario("com conflitos", async () => {
+      const rotulo = await rotuloDoBotao();
+      ok("o botão mostra a quantidade de combinações", rotulo === "Conflitos3", rotulo);
       await abrirConflitos();
       const total = await grupos().count();
       ok("três combinações: a semanal, a parcial e a repetida", total === 3, `grupos: ${total}`);
@@ -148,6 +159,8 @@ async function main() {
       }
       falha(await admin.from("Sessao").insert(enchimento));
       falha(await admin.from("Sessao").insert([linha("Distante", 200, "09:00"), linha("Longe", 200, "09:00")]));
+      const rotulo = await rotuloDoBotao();
+      ok("a contagem do botão também passa da milésima sessão", rotulo === "Conflitos4", rotulo);
       await abrirConflitos();
       ok("acha o conflito que vem depois da milésima sessão", (await doPaciente("Distante").count()) === 1);
     });
