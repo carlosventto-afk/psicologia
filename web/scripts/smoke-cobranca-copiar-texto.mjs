@@ -173,6 +173,40 @@ async function main() {
       ok("copia o que foi ajustado", (await areaDeTransferencia()).endsWith("Chave PIX: pix-ficticio@example.invalid"));
     });
 
+    const salvarPix = async (chave) => {
+      await page.goto(`${BASE}/configuracoes/conta`, { timeout: 60000 });
+      await page.waitForLoadState("networkidle");
+      await page.getByLabel("Chave PIX").fill(chave);
+      await page.getByRole("button", { name: "Salvar" }).click();
+      await page.getByText("Dados salvos.").waitFor({ timeout: 30000 });
+    };
+    const convite = quadro.getByRole("link", { name: "Cadastre sua chave PIX" });
+
+    await cenario("sem chave PIX cadastrada", async () => {
+      await abrir(alfa);
+      ok("convida a cadastrar a chave", (await convite.count()) === 1 && (await convite.getAttribute("href")) === "/configuracoes/conta");
+    });
+
+    await cenario("com chave PIX cadastrada", async () => {
+      await salvarPix("  pix-ficticio@example.invalid  ");
+      const { chave_pix } = falha(await admin.from("Usuarios").select("chave_pix").eq("id_user", userId).single());
+      ok("salva a chave em Meus Dados", chave_pix === "pix-ficticio@example.invalid", String(chave_pix));
+      await abrir(alfa);
+      await botao.click();
+      await quadro.getByText("Copiado!").waitFor();
+      const copiado = await areaDeTransferencia();
+      ok("a chave entra sozinha na mensagem copiada",
+        copiado === esperado.replace("*Total: R$ 250,50*\n", "*Total: R$ 250,50*\n\nChave PIX:\npix-ficticio@example.invalid\n"),
+        JSON.stringify(copiado));
+      ok("não convida mais a cadastrar", (await convite.count()) === 0);
+    });
+
+    await cenario("chave apagada", async () => {
+      await salvarPix("");
+      await abrir(alfa);
+      ok("a mensagem volta a sair sem a chave", (await campo.inputValue()) === esperado);
+    });
+
     await cenario("outra pessoa paga", async () => {
       await abrir(beta);
       const texto = await campo.inputValue();
@@ -202,6 +236,14 @@ async function main() {
       await quadro.getByText("Não foi possível copiar").waitFor();
       const selecionado = await campo.evaluate((el) => el.selectionStart === 0 && el.selectionEnd === el.value.length);
       ok("avisa e deixa o texto selecionado", selecionado);
+    });
+
+    await cenario("a largura muda com a tela aberta", async () => {
+      await page.setViewportSize({ width: 1366, height: 900 });
+      await abrir(familia);
+      await page.setViewportSize({ width: 375, height: 800 });
+      await page.waitForTimeout(300);
+      ok("o campo se ajusta quando a tela estreita", await campo.evaluate((el) => el.scrollHeight <= el.clientHeight + 1));
     });
 
     await cenario("no celular", async () => {
