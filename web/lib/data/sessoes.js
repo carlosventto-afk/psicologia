@@ -1,6 +1,7 @@
 import { createClient } from "@/lib/supabase/server";
 import { normalizarIds } from "@/lib/normalizar-ids";
 import { formatarNomePaciente } from "@/lib/formatar-nome-paciente";
+import { hojeISO } from "@/lib/periodo-agenda";
 
 export async function listarAgenda({ dataInicio, dataFim }) {
   const supabase = await createClient();
@@ -63,6 +64,49 @@ export async function resumoAgenda({ dataInicio, dataFim }) {
     quantidade: data.length,
     valor: data.reduce((soma, s) => soma + Number(s.valor || 0), 0),
   };
+}
+
+// Todas as sessões de hoje em diante, para procurar horários sobrepostos. Em
+// páginas: o Supabase devolve no máximo 1000 linhas por consulta, e uma agenda
+// cheia passa disso.
+export async function listarSessoesDeHojeEmDiante() {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  const POR_PAGINA = 1000;
+  const todas = [];
+  for (let de = 0; ; de += POR_PAGINA) {
+    const { data, error } = await supabase
+      .from("Sessao")
+      .select("id, data, horario, duracao_min, status, tipo_sessao, Paciente!inner(id, nome, apelido)")
+      .eq("owner", user.id)
+      .gte("data", hojeISO())
+      .order("data")
+      .order("id")
+      .range(de, de + POR_PAGINA - 1);
+
+    if (error) throw new Error(error.message);
+    todas.push(...data);
+    if (data.length < POR_PAGINA) break;
+  }
+
+  return todas.map((s) =>
+    normalizarIds(
+      {
+        id: s.id,
+        data: s.data,
+        horario: s.horario,
+        duracao_min: s.duracao_min,
+        status: s.status,
+        tipo_sessao: s.tipo_sessao,
+        paciente_id: s.Paciente.id,
+        paciente_nome: formatarNomePaciente(s.Paciente.nome, s.Paciente.apelido),
+      },
+      ["id", "paciente_id"]
+    )
+  );
 }
 
 export async function buscarSessao(id) {
