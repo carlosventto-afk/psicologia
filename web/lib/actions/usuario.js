@@ -23,6 +23,7 @@ export async function atualizarMeusDados(prevState, formData) {
     contato: contatoBruto ? Number(String(contatoBruto).replace(/\D/g, "")) : null,
     carne_leao_frequencia: frequencia,
     carne_leao_email: formData.get("carne_leao_email") || null,
+    chave_pix: String(formData.get("chave_pix") ?? "").trim() || null,
   };
 
   const { error } = await supabase.from("Usuarios").update(dados).eq("id_user", user.id);

@@ -41,7 +41,8 @@ export default async function PaginaCobranca({ params }) {
   }
   const nomeConta = rec ? contas.find((c) => c.id === rec.conta)?.nome : null;
   // Só a cobrança aberta é para enviar: recebida ou cancelada não se cobra.
-  const mensagem = aberta && cobranca.sessoes.length > 0 ? textoDeCobranca(cobranca) : null;
+  const mensagem =
+    aberta && cobranca.sessoes.length > 0 ? textoDeCobranca(cobranca, { chavePix: cobranca.chavePix }) : null;
 
   return (
     <div className="space-y-6">
@@ -100,7 +101,7 @@ export default async function PaginaCobranca({ params }) {
         )}
       </div>
 
-      {mensagem && <TextoCobrancaCopiar key={mensagem} texto={mensagem} />}
+      {mensagem && <TextoCobrancaCopiar key={mensagem} texto={mensagem} temChavePix={Boolean(cobranca.chavePix)} />}
 
       {recebida && (
         <div className="card space-y-1 p-4 text-sm">
