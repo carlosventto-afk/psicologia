@@ -4,6 +4,7 @@
 // Dinheiro e somado em centavos inteiros pra evitar erro de ponto flutuante.
 
 import { formatarMoeda } from "./formatar-moeda.js";
+import { hojeISO } from "./periodo-agenda.js";
 
 const paraCentavos = (v) => Math.round(Number(v ?? 0) * 100) || 0;
 
@@ -293,15 +294,8 @@ export function rotuloMes({ ano, mes }) {
   return `${MESES_ROTULO[mes - 1]}/${ano}`;
 }
 
-// Data de hoje (YYYY-MM-DD) em Brasilia; o servidor pode rodar em UTC.
-export function hojeSaoPaulo(agora = new Date()) {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Sao_Paulo",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(agora);
-}
+// Data de hoje (YYYY-MM-DD) em Brasilia.
+export const hojeSaoPaulo = hojeISO;
 
 // Valida estritamente "YYYY-MM" (ano 2000-2100, mes 01-12); senao null.
 export function mesFiltroValido(param) {

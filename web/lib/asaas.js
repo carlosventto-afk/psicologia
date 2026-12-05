@@ -1,4 +1,6 @@
 // web/lib/asaas.js
+import { hojeISO } from "./periodo-agenda.js";
+
 const ASAAS_API_URL = process.env.ASAAS_API_URL || "https://api.asaas.com/v3";
 
 function headers() {
@@ -36,7 +38,7 @@ export async function criarAssinaturaAsaas({ customerId, value, description }) {
       cycle: "MONTHLY",
       value,
       description,
-      nextDueDate: new Date().toISOString().slice(0, 10),
+      nextDueDate: hojeISO(),
     }),
   });
 }

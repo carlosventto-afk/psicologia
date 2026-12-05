@@ -1,12 +1,13 @@
 import { createClient } from "@/lib/supabase/server";
 import { calcularProximaData } from "@/lib/recorrencia-datas";
+import { hojeISO } from "@/lib/periodo-agenda";
 
 const MESES_DE_HORIZONTE = 3;
 
 // Data alvo (yyyy-mm-dd) até onde as recorrências devem sempre ter sessões
 // geradas: hoje + 3 meses. Recalculada a cada chamada, não é um valor fixo.
 export function horizonteAtual() {
-  const hoje = new Date();
+  const hoje = new Date(`${hojeISO()}T00:00:00Z`);
   const alvo = new Date(Date.UTC(hoje.getUTCFullYear(), hoje.getUTCMonth() + MESES_DE_HORIZONTE, hoje.getUTCDate()));
   return alvo.toISOString().slice(0, 10);
 }

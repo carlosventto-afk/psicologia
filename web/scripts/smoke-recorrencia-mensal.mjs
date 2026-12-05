@@ -5,6 +5,7 @@
 //   BASE=http://localhost:3100 node --env-file=.env.local scripts/smoke-recorrencia-mensal.mjs
 import { chromium } from "playwright";
 import { createClient } from "@supabase/supabase-js";
+import { hojeISO } from "../lib/periodo-agenda.js";
 
 const BASE = process.env.BASE ?? "http://localhost:3100";
 const admin = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, {
@@ -24,7 +25,7 @@ const falha = (r) => {
 };
 
 // As datas esperadas são calculadas aqui, sem usar o código que está sendo testado.
-const HOJE = new Date();
+const HOJE = new Date(`${hojeISO()}T00:00:00Z`); // o mesmo dia que o app considera
 const ANO = HOJE.getUTCFullYear();
 const MES = HOJE.getUTCMonth();
 const iso = (d) => d.toISOString().slice(0, 10);

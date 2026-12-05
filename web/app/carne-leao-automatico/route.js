@@ -11,11 +11,8 @@ export async function POST(request) {
   }
 
   const admin = createAdminClient();
-  // hojeISO() calcula "hoje" em UTC (mesma convenção do resto do app,
-  // ver web/lib/periodo-agenda.js) — o n8n precisa disparar esse endpoint
-  // de manhã (horário de Brasília), nunca perto da meia-noite UTC (21h em
-  // Brasília), senão "hoje" pode virar o dia seguinte por engano perto de
-  // viradas de mês.
+  // hojeISO() é o dia em Brasília (ver web/lib/periodo-agenda.js): o horário em
+  // que o n8n dispara este endpoint não muda o dia considerado.
   const hoje = hojeISO();
 
   const { data: usuarios, error } = await admin

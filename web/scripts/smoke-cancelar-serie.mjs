@@ -5,6 +5,7 @@
 //   BASE=http://localhost:3100 node --env-file=.env.local scripts/smoke-cancelar-serie.mjs
 import { chromium } from "playwright";
 import { createClient } from "@supabase/supabase-js";
+import { hojeISO } from "../lib/periodo-agenda.js";
 
 const BASE = process.env.BASE ?? "http://localhost:3100";
 const admin = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, {
@@ -23,7 +24,7 @@ const falha = (r) => {
   return r.data;
 };
 
-const HOJE = new Date().toISOString().slice(0, 10);
+const HOJE = hojeISO(); // o mesmo dia que o app considera
 const somar = (data, dias) => new Date(new Date(`${data}T00:00:00Z`).getTime() + dias * 86400000).toISOString().slice(0, 10);
 
 let userId = null;

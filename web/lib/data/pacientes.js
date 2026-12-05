@@ -2,6 +2,7 @@ import { createClient } from "@/lib/supabase/server";
 import { normalizarIds, normalizarIdsLista } from "@/lib/normalizar-ids";
 import { formatarNomePaciente } from "@/lib/formatar-nome-paciente";
 import { sessaoDocumentada } from "@/lib/nota-fiscal";
+import { hojeISO } from "@/lib/periodo-agenda";
 
 export async function listarPacientes({ busca = "", status = "ativos" } = {}) {
   const supabase = await createClient();
@@ -19,7 +20,7 @@ export async function listarPacientes({ busca = "", status = "ativos" } = {}) {
   if (pacientes.length === 0) return [];
 
   const ids = pacientes.map((p) => p.id);
-  const hoje = new Date().toISOString().slice(0, 10);
+  const hoje = hojeISO();
 
   // Realizado = false cobre tanto sessões marcadas quanto as antigas sem
   // status definido (legado); usar status = 'Marcada' deixaria de fora as
