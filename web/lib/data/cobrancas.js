@@ -1,7 +1,14 @@
 import { createClient } from "@/lib/supabase/server";
 import { normalizarIds, normalizarIdsLista } from "@/lib/normalizar-ids";
 import { sessaoDocumentada } from "@/lib/nota-fiscal";
-import { sessaoElegivel, agruparPendenciasPorPaciente, cobrancaNoMes } from "@/lib/cobranca";
+import {
+  sessaoElegivel,
+  agruparPendenciasPorPaciente,
+  cobrancaNoMes,
+  nomesDosPacientes,
+  porDataEHorario,
+} from "@/lib/cobranca";
+import { CAMPOS_DO_RELATORIO, montarCobrancaDoRelatorio } from "@/lib/relatorio-cobrancas";
 
 const CAMPOS_SESSAO =
   "id, data, horario, valor, status, Realizado, RecebimentoSessao(valor_aplicado), CobrancaSessao(ativa)";
@@ -29,15 +36,6 @@ function intervaloDeDatas(vinculos) {
   const ativos = todos.filter((v) => v.ativa);
   const datas = (ativos.length > 0 ? ativos : todos).map((v) => v.Sessao?.data).filter(Boolean).sort();
   return { data_inicio: datas[0] ?? null, data_fim: datas[datas.length - 1] ?? null };
-}
-
-// Nomes dos pacientes da cobranca: o principal primeiro, depois os demais com
-// sessao ativa (cobranca conjunta). Cancelada usa os vinculos historicos.
-function nomesDosPacientes(principal, vinculos) {
-  const todos = vinculos ?? [];
-  const ativos = todos.filter((v) => v.ativa);
-  const nomes = (ativos.length > 0 ? ativos : todos).map((v) => v.Sessao?.Paciente?.nome).filter(Boolean);
-  return [...new Set([principal, ...nomes].filter(Boolean))];
 }
 
 // periodo: "YYYY-MM" (periodo_referencia, ou datas das sessoes se for nulo).
@@ -109,9 +107,6 @@ async function buscarNotasDaCobranca(supabase, { id, emissaoPor, recebimentoId }
     .sort((a, b) => a.id - b.id);
   return { notas, sessaoDoRateio };
 }
-
-const porDataEHorario = (a, b) =>
-  (a.data ?? "") + (a.horario ?? "") < (b.data ?? "") + (b.horario ?? "") ? -1 : 1;
 
 export async function buscarCobranca(id) {
   const supabase = await createClient();
@@ -194,9 +189,7 @@ export async function listarCobrancasParaRelatorio({ pacienteId, periodo } = {})
   for (let de = 0; ; de += POR_PAGINA) {
     const { data: pagina, error } = await supabase
       .from("Cobranca")
-      .select(
-        "id, owner, paciente, valor_total, periodo_referencia, Paciente(nome), ResponsavelFinanceiro:responsavel_financeiro(nome, paciente_vinculado), CobrancaSessao(ativa, valor, Sessao(data, horario, paciente, Paciente(nome)))"
-      )
+      .select(CAMPOS_DO_RELATORIO)
       .eq("situacao", "aberta")
       .order("id")
       .range(de, de + POR_PAGINA - 1);
@@ -221,25 +214,7 @@ export async function listarCobrancasParaRelatorio({ pacienteId, periodo } = {})
     for (const u of usuarios ?? []) chaves.set(u.id_user, u.chave_pix);
   }
 
-  return filtradas.map((c) => {
-    const ativos = (c.CobrancaSessao ?? []).filter((v) => v.ativa);
-    return {
-      id: Number(c.id),
-      paciente: { id: Number(c.paciente) },
-      nomes_pacientes: nomesDosPacientes(c.Paciente?.nome, ativos),
-      ResponsavelFinanceiro: c.ResponsavelFinanceiro,
-      chavePix: chaves.get(c.owner) ?? null,
-      valor_total: Number(c.valor_total),
-      sessoes: ativos
-        .map((v) => ({
-          data: v.Sessao.data,
-          horario: v.Sessao.horario,
-          pacienteNome: v.Sessao.Paciente?.nome ?? null,
-          valor: Number(v.valor),
-        }))
-        .sort(porDataEHorario),
-    };
-  });
+  return filtradas.map((c) => montarCobrancaDoRelatorio(c, chaves.get(c.owner) ?? null));
 }
 
 export async function listarSessoesElegiveis(pacienteId, intervalo) {

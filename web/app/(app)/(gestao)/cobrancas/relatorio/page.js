@@ -63,6 +63,20 @@ export default async function PaginaRelatorioCobrancas({ searchParams }) {
             </p>
           </div>
 
+          <section data-resumo-relatorio className="card px-4 py-3 text-sm">
+            <h2 className="font-semibold text-navy">Resumo</h2>
+            <ol className="mt-2 divide-y divide-border">
+              {relatorio.itens.map((item, i) => (
+                <li key={item.id} className="flex break-inside-avoid justify-between gap-3 py-1 print:py-0.5">
+                  <span>
+                    {i + 1}. {item.pacientes}
+                  </span>
+                  <span className="whitespace-nowrap">{formatarMoeda(item.valor)}</span>
+                </li>
+              ))}
+            </ol>
+          </section>
+
           <ol className="space-y-3">
             {relatorio.itens.map((item) => (
               <li key={item.id} data-item-relatorio className="card break-inside-avoid px-4 py-3 text-sm">

@@ -1,7 +1,32 @@
-// Relatório de cobranças em aberto: uma entrada por cobrança, com a mesma
-// mensagem que a tela da cobrança oferece para copiar, e o total geral.
-import { listarNomes, paraCentavos, textoDeCobranca } from "./cobranca.js";
+// Relatório de cobranças em aberto: um resumo com uma linha por cobrança, o
+// total geral e a mesma mensagem que a tela da cobrança oferece para copiar.
+import { listarNomes, nomesDosPacientes, paraCentavos, porDataEHorario, textoDeCobranca } from "./cobranca.js";
 import { formatarMoeda } from "./formatar-moeda.js";
+
+// O que montarCobrancaDoRelatorio precisa ler de cada Cobranca.
+export const CAMPOS_DO_RELATORIO =
+  "id, owner, paciente, valor_total, periodo_referencia, Paciente(nome), ResponsavelFinanceiro:responsavel_financeiro(nome, paciente_vinculado), CobrancaSessao(ativa, valor, Sessao(data, horario, paciente, Paciente(nome)))";
+
+// Linha do banco no formato que textoDeCobranca espera.
+export function montarCobrancaDoRelatorio(linha, chavePix = null) {
+  const ativos = (linha.CobrancaSessao ?? []).filter((v) => v.ativa);
+  return {
+    id: Number(linha.id),
+    paciente: { id: Number(linha.paciente) },
+    nomes_pacientes: nomesDosPacientes(linha.Paciente?.nome, ativos),
+    ResponsavelFinanceiro: linha.ResponsavelFinanceiro,
+    chavePix,
+    valor_total: Number(linha.valor_total),
+    sessoes: ativos
+      .map((v) => ({
+        data: v.Sessao.data,
+        horario: v.Sessao.horario,
+        pacienteNome: v.Sessao.Paciente?.nome ?? null,
+        valor: Number(v.valor),
+      }))
+      .sort(porDataEHorario),
+  };
+}
 
 const primeiraData = (c) => c.sessoes?.[0]?.data ?? "";
 
@@ -34,6 +59,8 @@ export const rotuloDoTotal = ({ quantidade, total }) =>
 
 const TRACO = "-".repeat(40);
 
+const linhaDoResumo = (item, i) => `${i + 1}) ${item.pacientes} - ${formatarMoeda(item.valor)}`;
+
 // periodo e paciente: o que foi filtrado, já por extenso. geradoEm: "YYYY-MM-DD".
 export function relatorioEmTexto(relatorio, { periodo, paciente, geradoEm }) {
   const total = rotuloDoTotal(relatorio);
@@ -45,9 +72,13 @@ export function relatorioEmTexto(relatorio, { periodo, paciente, geradoEm }) {
     "",
     total,
     "",
+    "RESUMO",
+    ...relatorio.itens.map(linhaDoResumo),
+    "",
+    "MENSAGENS",
     ...relatorio.itens.flatMap((item, i) => [
       TRACO,
-      `${i + 1}) ${item.pacientes} - ${formatarMoeda(item.valor)}`,
+      linhaDoResumo(item, i),
       ...(item.pagador ? [`Quem paga: ${item.pagador}`] : []),
       TRACO,
       item.texto,

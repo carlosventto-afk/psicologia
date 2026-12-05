@@ -2,7 +2,7 @@
 // Rodar com: node --test "lib/**/*.test.mjs"
 import test from "node:test";
 import assert from "node:assert/strict";
-import { relatorioDeCobrancas, relatorioEmTexto } from "./relatorio-cobrancas.js";
+import { montarCobrancaDoRelatorio, relatorioDeCobrancas, relatorioEmTexto } from "./relatorio-cobrancas.js";
 import { textoDeCobranca } from "./cobranca.js";
 
 const sessao = (data, valor, pacienteNome) => ({ data, valor, pacienteNome });
@@ -79,4 +79,40 @@ test("relatório em texto: uma cobrança no singular e o paciente filtrado no ca
   });
   assert.ok(texto.includes("Paciente: Alfa Teste"));
   assert.ok(texto.includes("VALOR TOTAL (1 cobrança): R$ 0,10"));
+});
+
+test("relatório em texto: resumo no começo, uma linha por cobrança", () => {
+  const r = relatorioDeCobrancas([alfa, beta(2, "2026-10-06", 80)]);
+  const texto = relatorioEmTexto(r, { periodo: "Outubro/2026", geradoEm: "2026-12-05" });
+  const quebra = String.fromCharCode(10);
+  assert.ok(texto.includes(["RESUMO", "1) Alfa Teste - R$ 0,10", "2) Beta Teste - R$ 80,00", "", ""].join(quebra)));
+  assert.ok(texto.indexOf("RESUMO") < texto.indexOf("Olá!"));
+});
+
+test("monta a cobrança do banco só com as sessões ativas, em ordem de data", () => {
+  const vinculo = (ativa, data, valor, paciente, nome) => ({
+    ativa,
+    valor,
+    Sessao: { data, horario: "09:00:00", paciente, Paciente: { nome } },
+  });
+  const cobranca = montarCobrancaDoRelatorio(
+    {
+      id: "7",
+      paciente: "10",
+      valor_total: "200.00",
+      Paciente: { nome: "Alfa Teste" },
+      ResponsavelFinanceiro: { nome: "Responsável Família", paciente_vinculado: null },
+      CobrancaSessao: [
+        vinculo(true, "2026-10-08", "110", 20, "Delta Teste"),
+        vinculo(false, "2026-10-01", "999", 10, "Alfa Teste"),
+        vinculo(true, "2026-10-07", "90", 10, "Alfa Teste"),
+      ],
+    },
+    "pix@example.invalid",
+  );
+  assert.equal(cobranca.id, 7);
+  assert.equal(cobranca.valor_total, 200);
+  assert.equal(cobranca.chavePix, "pix@example.invalid");
+  assert.deepEqual(cobranca.nomes_pacientes, ["Alfa Teste", "Delta Teste"]);
+  assert.deepEqual(cobranca.sessoes.map((s) => [s.data, s.valor]), [["2026-10-07", 90], ["2026-10-08", 110]]);
 });
