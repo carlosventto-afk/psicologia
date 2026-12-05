@@ -44,7 +44,7 @@ export default function ConsentimentoCookies() {
       )}
 
       {!consentimento && (
-        <div className="fixed bottom-0 inset-x-0 z-50 bg-navy text-white px-4 py-3">
+        <div className="fixed bottom-0 inset-x-0 z-50 bg-navy text-white px-4 py-3 print:hidden">
           <div className="max-w-3xl mx-auto flex flex-wrap items-center justify-between gap-3">
             <p className="text-sm">
               Usamos cookies para entender como você usa esta página e melhorar
