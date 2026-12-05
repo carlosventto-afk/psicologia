@@ -6,7 +6,7 @@
 import { formatarMoeda } from "./formatar-moeda.js";
 import { hojeISO } from "./periodo-agenda.js";
 
-const paraCentavos = (v) => Math.round(Number(v ?? 0) * 100) || 0;
+export const paraCentavos = (v) => Math.round(Number(v ?? 0) * 100) || 0;
 
 function saldoEmCentavos(sessao) {
   const aplicado = (sessao?.RecebimentoSessao ?? []).reduce(
@@ -115,7 +115,7 @@ export function planoDeCobrancasDoMes(grupos, hoje) {
   };
 }
 
-const listarNomes = (nomes) =>
+export const listarNomes = (nomes) =>
   nomes.length > 1 ? `${nomes.slice(0, -1).join(", ")} e ${nomes[nomes.length - 1]}` : (nomes[0] ?? "");
 
 const diaMesAno = (iso) => String(iso ?? "").slice(0, 10).split("-").reverse().join("/");

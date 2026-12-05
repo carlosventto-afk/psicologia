@@ -34,14 +34,23 @@ export default async function PaginaCobrancas({ searchParams }) {
     listarPacientesParaSelect(null, pacienteId),
   ]);
   const filtrado = Boolean(situacaoValida || pacienteId || mesValido);
+  const filtrosDoRelatorio = new URLSearchParams();
+  if (mesValido) filtrosDoRelatorio.set("mes", mesValido);
+  if (pacienteId) filtrosDoRelatorio.set("paciente", String(pacienteId));
+  const urlRelatorio = `/cobrancas/relatorio${filtrosDoRelatorio.size ? `?${filtrosDoRelatorio}` : ""}`;
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="page-title">Cobranças</h1>
-        <Link href="/cobrancas/nova" className="btn-primary">
-          Nova cobrança
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          <Link href={urlRelatorio} className="btn-outline">
+            Relatório em aberto
+          </Link>
+          <Link href="/cobrancas/nova" className="btn-primary">
+            Nova cobrança
+          </Link>
+        </div>
       </div>
 
       <form className="flex flex-col gap-3 sm:flex-row sm:items-center">
