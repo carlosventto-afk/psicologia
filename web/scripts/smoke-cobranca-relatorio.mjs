@@ -185,6 +185,15 @@ async function main() {
       const nomes = await titulos();
       ok("em ordem de nome e de data",
         nomes.join(" | ") === "Alfa Smoke | Beta Smoke | Beta Smoke | Gama Smoke e Delta Smoke", nomes.join(" | "));
+      const linhas = (await page.locator("[data-resumo-relatorio] li").allInnerTexts()).map((t) =>
+        normal(t).split(/\s+/).join(" ").trim(),
+      );
+      ok("o resumo tem uma linha por cobrança, com nome e valor",
+        linhas.join(" | ") === "1. Alfa Smoke R$ 250,50 | 2. Beta Smoke R$ 80,00 | 3. Beta Smoke R$ 60,00 | 4. Gama Smoke e Delta Smoke R$ 200,00",
+        linhas.join(" | "));
+      const [resumo, mensagens] = await Promise.all([page.locator("[data-resumo-relatorio]").boundingBox(), itens.nth(0).boundingBox()]);
+      ok("o resumo vem antes das mensagens", resumo && mensagens && resumo.y + resumo.height <= mensagens.y);
+
       const primeiro = normal(await itens.nth(0).locator("[data-mensagem]").innerText());
       ok("a mensagem é a mesma da cobrança, com a chave PIX", primeiro === textoAlfa, JSON.stringify(primeiro));
       await abrir(`/cobrancas/${alfa}`);
@@ -221,6 +230,8 @@ async function main() {
       ok("tem as três mensagens e o total",
         texto.includes(textoAlfa) && texto.split("Olá! Tudo bem?").length === 4 &&
         texto.includes("VALOR TOTAL (3 cobranças): R$ 530,50") && !texto.includes("900,00") && !texto.includes("700,00"));
+      ok("o TXT começa com o resumo",
+        texto.includes("RESUMO\n1) Alfa Smoke - R$ 250,50\n2) Beta Smoke - R$ 80,00\n3) Gama Smoke e Delta Smoke - R$ 200,00\n"));
     });
 
     // O layout de todas as telas mudou por causa da impressão: na tela, nada muda.
