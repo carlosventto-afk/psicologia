@@ -6,7 +6,7 @@
 import { formatarMoeda } from "./formatar-moeda.js";
 import { hojeISO } from "./periodo-agenda.js";
 
-const paraCentavos = (v) => Math.round(Number(v ?? 0) * 100) || 0;
+export const paraCentavos = (v) => Math.round(Number(v ?? 0) * 100) || 0;
 
 function saldoEmCentavos(sessao) {
   const aplicado = (sessao?.RecebimentoSessao ?? []).reduce(
@@ -115,8 +115,20 @@ export function planoDeCobrancasDoMes(grupos, hoje) {
   };
 }
 
-const listarNomes = (nomes) =>
+export const listarNomes = (nomes) =>
   nomes.length > 1 ? `${nomes.slice(0, -1).join(", ")} e ${nomes[nomes.length - 1]}` : (nomes[0] ?? "");
+
+// Nomes dos pacientes da cobranca: o principal primeiro, depois os demais com
+// sessao ativa (cobranca conjunta). Cancelada usa os vinculos historicos.
+export function nomesDosPacientes(principal, vinculos) {
+  const todos = vinculos ?? [];
+  const ativos = todos.filter((v) => v.ativa);
+  const nomes = (ativos.length > 0 ? ativos : todos).map((v) => v.Sessao?.Paciente?.nome).filter(Boolean);
+  return [...new Set([principal, ...nomes].filter(Boolean))];
+}
+
+export const porDataEHorario = (a, b) =>
+  (a.data ?? "") + (a.horario ?? "") < (b.data ?? "") + (b.horario ?? "") ? -1 : 1;
 
 const diaMesAno = (iso) => String(iso ?? "").slice(0, 10).split("-").reverse().join("/");
 
