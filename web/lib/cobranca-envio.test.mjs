@@ -126,17 +126,17 @@ test("validarTextoDoEnvio", () => {
 });
 
 test("nomeParaRemetente tira o que quebra ou injeta cabeçalho", () => {
-  assert.equal(nomeParaRemetente('Ana "Paula" <x>,\nSilva;'), "Ana Paula x Silva");
+  assert.equal(nomeParaRemetente('Marina "Exemplo" <x>,\nSilva;'), "Marina Exemplo x Silva");
   assert.equal(nomeParaRemetente("  Ana\r\nBcc: alguem@example.invalid "), "Ana Bcc: alguem@example.invalid");
   assert.equal(nomeParaRemetente("a".repeat(100)).length, 60);
   assert.equal(nomeParaRemetente(null), "");
 });
 
 test("remetente e assunto", () => {
-  assert.equal(remetenteDaCobranca("Ana Paula"), '"Ana Paula via PsiAgente" <no-reply@psiagente.com.br>');
+  assert.equal(remetenteDaCobranca("Marina Exemplo"), '"Marina Exemplo via PsiAgente" <no-reply@psiagente.com.br>');
   assert.equal(remetenteDaCobranca(""), '"PsiAgente" <no-reply@psiagente.com.br>');
   assert.equal(remetenteDaCobranca('A"B'), '"AB via PsiAgente" <no-reply@psiagente.com.br>');
-  assert.equal(assuntoDaCobranca("Ana Paula"), "Pagamento em aberto - Ana Paula");
+  assert.equal(assuntoDaCobranca("Marina Exemplo"), "Pagamento em aberto - Marina Exemplo");
   assert.equal(assuntoDaCobranca(""), "Pagamento em aberto");
   assert.equal(assuntoDaCobranca("Ana\r\nBcc: x"), "Pagamento em aberto - Ana Bcc: x");
 });
@@ -144,14 +144,14 @@ test("remetente e assunto", () => {
 test("e-mail: escapa o HTML, mantém linhas e negrito, e tem rodapé", () => {
   const { html, text } = montarEmailDaCobranca({
     texto: "Olá <script>x</script> & cia\n*Total: R$ 10,00*",
-    nomeProfissional: "Ana Paula",
+    nomeProfissional: "Marina Exemplo",
   });
   assert.ok(html.includes("&lt;script&gt;"));
   assert.ok(!html.includes("<script>"));
   assert.ok(html.includes("&amp; cia"));
   assert.ok(html.includes("<br>"));
   assert.ok(html.includes("<strong>Total: R$ 10,00</strong>"));
-  const rodape = "Mensagem enviada por Ana Paula pelo PsiAgente. Para falar com o profissional, responda este e-mail.";
+  const rodape = "Mensagem enviada por Marina Exemplo pelo PsiAgente. Para falar com o profissional, responda este e-mail.";
   assert.ok(html.includes(rodape));
   assert.ok(!text.includes("*"));
   assert.ok(text.includes("Total: R$ 10,00"));

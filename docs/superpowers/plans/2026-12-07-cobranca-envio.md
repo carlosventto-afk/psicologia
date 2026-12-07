@@ -55,9 +55,9 @@
   - responsável sem e-mail, paciente é o pagador (`paciente_vinculado === paciente.id`) com e-mail → usa o do paciente;
   - responsável sem e-mail, outra pessoa paga, paciente com e-mail → `{ email: null, motivo: "sem_email" }`; cobrança conjunta (2 nomes) idem;
   - `"sem arroba"` → `email_invalido`;
-  - `nomeParaRemetente('Ana "Paula" <x>,\nSilva;')` → `"Ana Paula x Silva"`; `remetenteDaCobranca("Ana Paula")` → `'"Ana Paula via PsiAgente" <no-reply@psiagente.com.br>'`; nome vazio → `'"PsiAgente" <no-reply@psiagente.com.br>'`;
-  - `assuntoDaCobranca("Ana Paula")` → `"Pagamento em aberto - Ana Paula"`; sem nome → `"Pagamento em aberto"`;
-  - `montarEmailDaCobranca({ texto: "Olá <script>x</script>\n*Total: R$ 10,00*", nomeProfissional: "Ana Paula" })`: `html` contém `&lt;script&gt;`, não contém `<script>`, contém `<br>` e `<strong>Total: R$ 10,00</strong>`; `text` não contém `*` e termina com a linha do rodapé `Mensagem enviada por Ana Paula pelo PsiAgente. Para falar com o profissional, responda este e-mail.`;
+  - `nomeParaRemetente('Marina "Exemplo" <x>,\nSilva;')` → `"Marina Exemplo x Silva"`; `remetenteDaCobranca("Marina Exemplo")` → `'"Marina Exemplo via PsiAgente" <no-reply@psiagente.com.br>'`; nome vazio → `'"PsiAgente" <no-reply@psiagente.com.br>'`;
+  - `assuntoDaCobranca("Marina Exemplo")` → `"Pagamento em aberto - Marina Exemplo"`; sem nome → `"Pagamento em aberto"`;
+  - `montarEmailDaCobranca({ texto: "Olá <script>x</script>\n*Total: R$ 10,00*", nomeProfissional: "Marina Exemplo" })`: `html` contém `&lt;script&gt;`, não contém `<script>`, contém `<br>` e `<strong>Total: R$ 10,00</strong>`; `text` não contém `*` e termina com a linha do rodapé `Mensagem enviada por Marina Exemplo pelo PsiAgente. Para falar com o profissional, responda este e-mail.`;
   - texto vazio/só espaços e texto de 3001 caracteres → `ok: false` com as mensagens acima; 3000 → `ok: true`;
   - `bloqueioDoEnvio`: dono diferente, situação `recebida`, sem sessões, envio `enviado` 30 s antes de `agora` → as quatro mensagens; envio `falhou` 30 s antes e envio `enviado` 61 s antes → `null`;
   - `linkWhatsApp({ telefone: "5511999990000", texto: "Olá & tchau" })` → `https://wa.me/5511999990000?text=Ol%C3%A1%20%26%20tchau`; sem telefone → `null`;
