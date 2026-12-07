@@ -15,6 +15,7 @@ import {
   bloqueioDoEnvio,
   mensagemErroDoProvedor,
   dataHoraBrasilia,
+  montarCobrancaParaEnvio,
 } from "./cobranca-envio.js";
 import { linkWhatsApp } from "./whatsapp-link.js";
 
@@ -191,6 +192,42 @@ test("mensagemErroDoProvedor", () => {
   assert.equal(mensagemErroDoProvedor({ status: 403 }), "O envio de e-mail não está configurado.");
   assert.equal(mensagemErroDoProvedor({ status: 500 }), "Não foi possível enviar agora. Tente de novo.");
   assert.equal(mensagemErroDoProvedor({ status: null }), "Não foi possível enviar agora. Tente de novo.");
+});
+
+const sessaoDaLinha = (ativa, valor, data, horario) => ({
+  ativa,
+  valor,
+  Sessao: { data, horario, paciente: 7, Paciente: { nome: "Paciente Teste" } },
+});
+
+test("montarCobrancaParaEnvio traz contatos, só as sessões ativas em ordem, e os envios", () => {
+  const linha = {
+    id: "5",
+    owner: "u1",
+    paciente: "7",
+    valor_total: "250.5",
+    periodo_referencia: "2026-10-01",
+    Paciente: { nome: "Paciente Teste", email: "pac@example.invalid", telefone: "11988887777" },
+    ResponsavelFinanceiro: { id: 3, nome: "Responsavel Teste", email: "resp@example.invalid", telefone: null, paciente_vinculado: null },
+    CobrancaSessao: [
+      sessaoDaLinha(true, "150.5", "2026-10-12", "10:00:00"),
+      sessaoDaLinha(false, "99", "2026-10-01", "09:00:00"),
+      sessaoDaLinha(true, "100", "2026-10-05", "10:00:00"),
+    ],
+    CobrancaEnvio: [{ situacao: "enviado", created_at: "2026-12-07T15:00:00Z", destinatario: "resp@example.invalid" }],
+  };
+  const c = montarCobrancaParaEnvio(linha, "pix@example.invalid");
+  assert.equal(c.id, 5);
+  assert.equal(c.owner, "u1");
+  assert.deepEqual(c.paciente, { id: 7, email: "pac@example.invalid", telefone: "11988887777" });
+  assert.equal(c.chavePix, "pix@example.invalid");
+  assert.equal(c.valor_total, 250.5);
+  assert.deepEqual(c.nomes_pacientes, ["Paciente Teste"]);
+  assert.deepEqual(c.sessoes.map((s) => s.data), ["2026-10-05", "2026-10-12"]);
+  assert.equal(c.ResponsavelFinanceiro.id, 3);
+  assert.deepEqual(c.envios, [{ situacao: "enviado", created_at: "2026-12-07T15:00:00Z", destinatario: "resp@example.invalid" }]);
+  assert.deepEqual(destinatarioDaCobranca(c), { email: "resp@example.invalid", motivo: "ok" });
+  assert.deepEqual(montarCobrancaParaEnvio({ ...linha, CobrancaEnvio: undefined }).envios, []);
 });
 
 test("dataHoraBrasilia usa o fuso de Brasília", () => {

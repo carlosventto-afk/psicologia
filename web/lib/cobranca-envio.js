@@ -1,6 +1,30 @@
 // Regras do envio da cobrança por e-mail e do atalho para o WhatsApp. Puras: nada
 // aqui toca rede ou banco; a ação de servidor junta tudo.
 import { escaparHtml, normalizarTelefoneWhatsapp } from "./nota-fiscal.js";
+import { montarCobrancaDoRelatorio } from "./relatorio-cobrancas.js";
+
+// O que a tela de envio em lote e a ação precisam ler de cada Cobranca: o que o
+// relatório lê, mais os contatos e os envios já feitos.
+export const CAMPOS_DO_ENVIO =
+  "id, owner, paciente, valor_total, periodo_referencia, Paciente(nome, email, telefone), ResponsavelFinanceiro:responsavel_financeiro(id, nome, email, telefone, paciente_vinculado), CobrancaSessao(ativa, valor, Sessao(data, horario, paciente, Paciente(nome))), CobrancaEnvio(situacao, created_at, destinatario)";
+
+// Linha do banco no formato que as regras de envio esperam.
+export function montarCobrancaParaEnvio(linha, chavePix = null) {
+  return {
+    ...montarCobrancaDoRelatorio(linha, chavePix),
+    owner: linha.owner,
+    paciente: {
+      id: Number(linha.paciente),
+      email: linha.Paciente?.email ?? null,
+      telefone: linha.Paciente?.telefone ?? null,
+    },
+    envios: (linha.CobrancaEnvio ?? []).map((e) => ({
+      situacao: e.situacao,
+      created_at: e.created_at,
+      destinatario: e.destinatario,
+    })),
+  };
+}
 
 export const LIMITE_TEXTO = 3000;
 export const SEGUNDOS_ENTRE_ENVIOS = 60;
