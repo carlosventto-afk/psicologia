@@ -5,8 +5,20 @@ import { after } from "next/server";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { listarResponsaveisDoPaciente } from "@/lib/data/responsaveis-financeiros";
-import { listarPacientesComPendencias } from "@/lib/data/cobrancas";
+import { buscarCobranca, listarEnviosDaCobranca, listarPacientesComPendencias } from "@/lib/data/cobrancas";
 import {
+  assuntoDaCobranca,
+  bloqueioDoEnvio,
+  destinatarioDaCobranca,
+  mensagemErroDoProvedor,
+  mensagemSemDestinatario,
+  montarEmailDaCobranca,
+  remetenteDaCobranca,
+  validarTextoDoEnvio,
+} from "@/lib/cobranca-envio";
+import { enviarEmailCobranca } from "@/lib/email/enviar-cobranca";
+import {
+  textoDeCobranca,
   escolherResponsavel,
   mensagemErroCobranca,
   gruposPorResponsavel,
@@ -278,6 +290,68 @@ export async function receberCobranca(cobrancaId, prevState, formData) {
   revalidatePath(`/cobrancas/${cobrancaId}`);
   revalidatePath("/notas-fiscais");
   redirect(`/cobrancas/${cobrancaId}`);
+}
+
+// Envia a mensagem de cobranca por e-mail ao pagador e registra a tentativa. Sem
+// `texto`, usa o texto padrao da cobranca; com ele (tela da cobranca), o que o
+// usuario ajustou. O destinatario vem sempre do cadastro, nunca do navegador.
+// `atualizar: false` e do envio em lote, que atualiza a tela uma vez no fim.
+export async function enviarCobrancaPorEmail(cobrancaId, texto, { atualizar = true } = {}) {
+  const id = Number(cobrancaId);
+  if (!Number.isInteger(id) || id <= 0) return { error: "Cobrança inválida." };
+
+  const supabase = await createClient();
+  const { data: sessao } = await supabase.auth.getUser();
+  const usuarioId = sessao?.user?.id ?? null;
+
+  let cobranca;
+  let envios = [];
+  try {
+    cobranca = await buscarCobranca(id);
+    if (cobranca) envios = await listarEnviosDaCobranca(id);
+  } catch {
+    return { error: "Não foi possível carregar a cobrança." };
+  }
+  if (!cobranca) return { error: "Cobrança não encontrada." };
+
+  const bloqueio = bloqueioDoEnvio({ cobranca, usuarioId, envios, agora: new Date() });
+  if (bloqueio) return { error: bloqueio };
+
+  const destino = destinatarioDaCobranca(cobranca);
+  if (!destino.email) return { error: mensagemSemDestinatario(destino.motivo) };
+
+  let mensagem;
+  if (texto == null) {
+    mensagem = textoDeCobranca(cobranca, { chavePix: cobranca.chavePix });
+  } else {
+    const validado = validarTextoDoEnvio(texto);
+    if (!validado.ok) return { error: validado.erro };
+    mensagem = validado.texto;
+  }
+
+  const nomeProfissional = cobranca.profissional?.nome ?? "";
+  const resultado = await enviarEmailCobranca({
+    from: remetenteDaCobranca(nomeProfissional),
+    to: destino.email,
+    replyTo: cobranca.profissional?.emailResposta ?? null,
+    subject: assuntoDaCobranca(nomeProfissional),
+    ...montarEmailDaCobranca({ texto: mensagem, nomeProfissional }),
+  });
+
+  // O e-mail ja saiu (ou falhou): falha ao registrar nao muda a resposta, so vai ao log.
+  const { error: erroRegistro } = await supabase.from("CobrancaEnvio").insert({
+    cobranca: id,
+    destinatario: destino.email,
+    situacao: resultado.ok ? "enviado" : "falhou",
+    erro: resultado.ok ? null : String(resultado.erro ?? "").slice(0, 500),
+  });
+  if (erroRegistro) console.error(`Cobranca ${id}: o envio foi tentado mas o registro falhou: ${erroRegistro.message}`);
+
+  if (atualizar) {
+    revalidatePath(`/cobrancas/${id}`);
+    revalidatePath("/cobrancas/enviar");
+  }
+  return resultado.ok ? { ok: true, para: destino.email } : { error: mensagemErroDoProvedor(resultado) };
 }
 
 export async function cancelarCobranca(cobrancaId) {
