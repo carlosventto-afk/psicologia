@@ -67,6 +67,14 @@ export function telefoneDeQuemPaga(cobranca) {
   return null;
 }
 
+// Onde cadastrar o contato de quem paga: na ficha do paciente quando é ele mesmo, senão
+// na do responsável financeiro.
+export function caminhoParaCadastrarContato(cobranca) {
+  if (pagaOProprio(cobranca)) return `/pacientes/${cobranca.paciente.id}/editar`;
+  const responsavel = cobranca.ResponsavelFinanceiro?.id;
+  return responsavel ? `/responsaveis-financeiros/${responsavel}/editar` : null;
+}
+
 export function mensagemSemDestinatario(motivo) {
   return motivo === "email_invalido" ? "O e-mail cadastrado parece inválido." : "Sem e-mail cadastrado.";
 }

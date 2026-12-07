@@ -1,6 +1,14 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { buscarCobranca } from "@/lib/data/cobrancas";
+import { buscarCobranca, listarEnviosDaCobranca } from "@/lib/data/cobrancas";
+import { enviarCobrancaPorEmail } from "@/lib/actions/cobrancas";
+import {
+  caminhoParaCadastrarContato,
+  dataHoraBrasilia,
+  destinatarioDaCobranca,
+  mensagemSemDestinatario,
+  telefoneDeQuemPaga,
+} from "@/lib/cobranca-envio";
 import { listarContas } from "@/lib/data/contas";
 import { formatarMoeda } from "@/lib/formatar-moeda";
 import ReceberCobrancaForm from "@/components/ReceberCobrancaForm";
@@ -43,6 +51,16 @@ export default async function PaginaCobranca({ params }) {
   // Só a cobrança aberta é para enviar: recebida ou cancelada não se cobra.
   const mensagem =
     aberta && cobranca.sessoes.length > 0 ? textoDeCobranca(cobranca, { chavePix: cobranca.chavePix }) : null;
+
+  // Envio: para quem vai, o telefone do WhatsApp e o historico. Sem a tabela de
+  // envios (ou com erro de leitura) a tela segue, so sem historico.
+  const destino = destinatarioDaCobranca(cobranca);
+  let envios = [];
+  try {
+    envios = await listarEnviosDaCobranca(cobrancaId);
+  } catch {
+    // A cobranca continua utilizavel sem o historico.
+  }
 
   return (
     <div className="space-y-6">
@@ -101,7 +119,41 @@ export default async function PaginaCobranca({ params }) {
         )}
       </div>
 
-      {mensagem && <TextoCobrancaCopiar key={mensagem} texto={mensagem} temChavePix={Boolean(cobranca.chavePix)} />}
+      {mensagem && (
+        <TextoCobrancaCopiar
+          key={mensagem}
+          texto={mensagem}
+          temChavePix={Boolean(cobranca.chavePix)}
+          cobrancaId={cobranca.id}
+          para={destino.email}
+          semEmail={
+            destino.email
+              ? null
+              : { mensagem: mensagemSemDestinatario(destino.motivo), href: caminhoParaCadastrarContato(cobranca) }
+          }
+          telefone={telefoneDeQuemPaga(cobranca)}
+          enviar={enviarCobrancaPorEmail}
+          jaEnviado={envios.some((e) => e.situacao === "enviado")}
+        />
+      )}
+
+      {envios.length > 0 && (
+        <div data-historico-envios className="card space-y-1 p-4 text-sm">
+          <h2 className="text-lg font-bold text-navy">Envios por e-mail</h2>
+          <ul className="divide-y divide-border">
+            {envios.map((e) => (
+              <li key={e.id} className="flex flex-wrap items-baseline justify-between gap-2 py-1">
+                <span>
+                  {dataHoraBrasilia(e.created_at)} · {e.destinatario}
+                </span>
+                <span className={e.situacao === "enviado" ? "font-semibold text-navy" : "text-red-600"}>
+                  {e.situacao === "enviado" ? "Enviado" : `Falhou${e.erro ? `: ${e.erro}` : ""}`}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {recebida && (
         <div className="card space-y-1 p-4 text-sm">

@@ -16,6 +16,7 @@ import {
   mensagemErroDoProvedor,
   dataHoraBrasilia,
   montarCobrancaParaEnvio,
+  caminhoParaCadastrarContato,
 } from "./cobranca-envio.js";
 import { linkWhatsApp } from "./whatsapp-link.js";
 
@@ -77,6 +78,19 @@ test("destinatário: cobrança conjunta não usa o e-mail do paciente", () => {
 test("destinatário: e-mail cadastrado que não parece e-mail", () => {
   const c = cobranca({ ResponsavelFinanceiro: { email: "sem arroba", paciente_vinculado: null } });
   assert.deepEqual(destinatarioDaCobranca(c), { email: null, motivo: "email_invalido" });
+});
+
+test("caminhoParaCadastrarContato leva ao cadastro de quem paga", () => {
+  const proprio = cobranca({ ResponsavelFinanceiro: { id: 3, ...semContatoDoResponsavel(7) } });
+  assert.equal(caminhoParaCadastrarContato(proprio), "/pacientes/7/editar");
+  const outra = cobranca({ ResponsavelFinanceiro: { id: 3, ...semContatoDoResponsavel(null) } });
+  assert.equal(caminhoParaCadastrarContato(outra), "/responsaveis-financeiros/3/editar");
+  const conjunta = cobranca({
+    nomes_pacientes: ["Paciente Teste", "Outro Paciente"],
+    ResponsavelFinanceiro: { id: 3, ...semContatoDoResponsavel(7) },
+  });
+  assert.equal(caminhoParaCadastrarContato(conjunta), "/responsaveis-financeiros/3/editar");
+  assert.equal(caminhoParaCadastrarContato(cobranca({ ResponsavelFinanceiro: null })), null);
 });
 
 test("mensagemSemDestinatario", () => {
