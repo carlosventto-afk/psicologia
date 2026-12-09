@@ -53,11 +53,13 @@ class LayoutSelectionTest(unittest.TestCase):
     def test_homologacao_sempre_v101(self):
         self.assertEqual(resolve_layout(2, date(2026, 11, 13)), "1.01")
 
-    def test_producao_antes_do_corte_v100(self):
-        self.assertEqual(resolve_layout(1, DPS_V101_CUTOVER - timedelta(days=1)), "1.00")
-
-    def test_producao_a_partir_do_corte_v101(self):
-        self.assertEqual(resolve_layout(1, DPS_V101_CUTOVER), "1.01")
+    def test_producao_sem_corte_fica_v100(self):
+        # Caso real (nota 13, 08/12/2026): o endpoint de produção em uso segue o
+        # esquema da NT 004 e recusou finNFSe com E1235. O leiaute novo vai para
+        # endpoints novos; enquanto não migramos, produção fica no 1.00.
+        self.assertIsNone(DPS_V101_CUTOVER)
+        self.assertEqual(resolve_layout(1, date(2026, 12, 8)), "1.00")
+        self.assertEqual(resolve_layout(1, date(2027, 6, 1)), "1.00")
 
 
 class DpsV101Test(unittest.TestCase):
