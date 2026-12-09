@@ -78,6 +78,7 @@ export async function listarNotasFiscaisEmitidas() {
       erros: n.erros,
       ultimoErro: n.ultimo_erro,
       tentativas: n.tentativas,
+      xmlDps: n.xml_dps,
       daCobranca: n.cobranca != null,
       criadoEm: n.created_at,
       valor: viaRecebimento?.valor_aplicado ?? viaPagamento?.valor ?? viaCobranca?.valor_total,

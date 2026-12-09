@@ -96,6 +96,36 @@ async function main() {
       ),
     );
     const base = { owner: userId, ambiente: "homologacao", serie: "1", cobranca };
+    // Segunda cobrança: uma pendente não pode dividir a cobrança com a autorizada.
+    const sessao2 = falha(
+      await admin
+        .from("Sessao")
+        .insert({ owner: userId, paciente: pacienteId, data: "2026-10-12", horario: "10:00", duracao_min: 50, valor: 100, status: "Marcada", Realizado: false })
+        .select("id")
+        .single(),
+    ).id;
+    const cobranca2 = Number(
+      falha(
+        await usuario.rpc("criar_cobranca", {
+          p_paciente: pacienteId, p_sessoes: [sessao2], p_tipo_documento: "nota_fiscal",
+          p_periodo: "2026-10-01", p_responsavel: responsavelId, p_emissao_por: null,
+        }),
+      ),
+    );
+    // Rejeitada sem XML (falha ao chamar o serviço) e pendente sem XML (resultado incerto).
+    falha(
+      await admin.from("NotaFiscal").insert({
+        ...base, numero: 903, status: "rejeitada", tentativas: 1,
+        ultimo_erro: "Falha ao chamar o serviço de emissão: recusado",
+        erros: [{ codigo: "?", titulo: "Falha ao chamar o serviço de emissão", explicacao: "recusado" }],
+      }),
+    );
+    falha(
+      await admin.from("NotaFiscal").insert({
+        ...base, cobranca: cobranca2, numero: 904, status: "pendente", tentativas: 1,
+        ultimo_erro: "Aguardando confirmação da prefeitura (tempo esgotado ao falar com a SEFIN)",
+      }),
+    );
     const rejeitada = falha(
       await admin
         .from("NotaFiscal")
@@ -142,6 +172,16 @@ async function main() {
     const href = await cartao.getByRole("link", { name: "Baixar XML enviado" }).getAttribute("href");
     ok("link do XML", href === `/api/notas-fiscais/xml-enviado?id=${rejeitada}`, href);
 
+    const semXml = page.locator(".card", { hasText: "Nº 903/1" });
+    await semXml.getByText("Mais detalhes").click();
+    ok("sem XML: sem link de download", (await semXml.getByRole("link", { name: "Baixar XML enviado" }).count()) === 0);
+    const pendente = page.locator(".card", { hasText: "Nº 904/1" });
+    await pendente.getByText("Mais detalhes").click();
+    ok(
+      "pendente: motivo nos detalhes",
+      await pendente.getByText("tempo esgotado ao falar com a SEFIN", { exact: false }).isVisible(),
+    );
+
     const r1 = await page.request.get(`${BASE}${href}`);
     ok("XML enviado 200", r1.status() === 200, String(r1.status()));
     ok("XML enviado conteúdo", (await r1.text()) === XML);
@@ -155,7 +195,7 @@ async function main() {
     ok("sem login não baixa", r4.status() !== 200, String(r4.status()));
 
     await page.goto(`${BASE}/cobrancas/${cobranca}`, { timeout: 60000 });
-    const quadro = page.locator(".card", { hasText: "Nota fiscal" }).filter({ hasText: "Nº 901" });
+    const quadro = page.locator(".card", { hasText: "Nota fiscal" }).locator("div.border-t", { hasText: "Nº 901" });
     ok("cobrança: motivo visível", await quadro.getByText("Estrutura do XML inválida: formato errado.").isVisible());
     ok("cobrança: o que fazer", await quadro.getByText("O que fazer: Contate o suporte.").isVisible());
     await quadro.getByText("Mais detalhes").click();

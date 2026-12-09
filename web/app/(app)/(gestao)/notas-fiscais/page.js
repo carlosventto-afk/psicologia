@@ -131,6 +131,7 @@ export default async function PaginaNotasFiscais({ searchParams }) {
                       ultimo_erro: n.ultimoErro,
                       tentativas: n.tentativas,
                       created_at: n.criadoEm,
+                      xml_dps: n.xmlDps,
                     }}
                   />
                   {n.status === "autorizada" && n.chaveAcesso && (
