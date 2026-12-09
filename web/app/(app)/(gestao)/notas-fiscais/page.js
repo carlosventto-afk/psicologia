@@ -3,6 +3,7 @@ import EmitirNotaFiscalBotao from "@/components/EmitirNotaFiscalBotao";
 import CancelarNotaFiscalBotao from "@/components/CancelarNotaFiscalBotao";
 import { formatarMoeda } from "@/lib/formatar-moeda";
 import VerificarNotaSefinBotao from "@/components/VerificarNotaSefinBotao";
+import NotaRejeicaoDetalhe from "@/components/NotaRejeicaoDetalhe";
 import { notaVerificavelNaSefin } from "@/lib/nota-fiscal";
 import { buscarUsuarioAtual } from "@/lib/data/usuario";
 import { PLANOS } from "@/lib/planos";
@@ -115,13 +116,23 @@ export default async function PaginaNotasFiscais({ searchParams }) {
                   {n.competencia && <p className="text-xs text-muted">Competência: {dataBR(n.competencia)}</p>}
                   <p className="text-muted">
                     {n.status === "autorizada" && `Autorizada (${n.ambiente})`}
-                    {n.status === "rejeitada" && `Rejeitada: ${n.erros?.[0]?.titulo ?? n.ultimoErro ?? "erro"}`}
+                    {n.status === "rejeitada" && "Rejeitada"}
                     {n.status === "cancelada" && "Cancelada"}
                     {n.status === "pendente" &&
                       (n.daCobranca
                         ? "Pendente — aguardando confirmação da prefeitura; não emita de novo, confira no portal da NFS-e"
                         : "Pendente")}
                   </p>
+                  <NotaRejeicaoDetalhe
+                    nota={{
+                      id: n.id,
+                      status: n.status,
+                      erros: n.erros,
+                      ultimo_erro: n.ultimoErro,
+                      tentativas: n.tentativas,
+                      created_at: n.criadoEm,
+                    }}
+                  />
                   {n.status === "autorizada" && n.chaveAcesso && (
                     <p className="text-xs text-muted">Chave de acesso: {n.chaveAcesso}</p>
                   )}
