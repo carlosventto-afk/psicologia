@@ -1,5 +1,6 @@
 import { formatarDataHoraSaoPaulo, notaVerificavelNaSefin } from "@/lib/nota-fiscal";
 import VerificarNotaSefinBotao from "@/components/VerificarNotaSefinBotao";
+import NotaRejeicaoDetalhe from "@/components/NotaRejeicaoDetalhe";
 
 const ROTULOS = { pendente: "Pendente", autorizada: "Autorizada", rejeitada: "Rejeitada", cancelada: "Cancelada" };
 const CORES = {
@@ -65,7 +66,7 @@ export default function NotaCobrancaStatus({ notas, pendencia }) {
             </p>
           )}
           {notaVerificavelNaSefin(n) && <VerificarNotaSefinBotao notaId={n.id} />}
-          {n.status === "rejeitada" && n.ultimo_erro && <p className="text-red-600">{n.ultimo_erro}</p>}
+          <NotaRejeicaoDetalhe nota={n} />
         </div>
       ))}
     </div>

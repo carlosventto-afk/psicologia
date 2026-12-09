@@ -54,7 +54,7 @@ export async function listarNotasFiscaisEmitidas() {
   const { data, error } = await supabase
     .from("NotaFiscal")
     .select(
-      "id, status, numero, serie, chave_acesso, ambiente, erros, ultimo_erro, created_at, cobranca, xml_dps, Cobranca(valor_total, Paciente(nome, apelido)), PagamentoSessao(valor, Sessao(Paciente(nome, apelido))), RecebimentoSessao(valor_aplicado, Sessao(Paciente(nome, apelido)))"
+      "id, status, numero, serie, chave_acesso, ambiente, erros, ultimo_erro, tentativas, created_at, cobranca, xml_dps, Cobranca(valor_total, Paciente(nome, apelido)), PagamentoSessao(valor, Sessao(Paciente(nome, apelido))), RecebimentoSessao(valor_aplicado, Sessao(Paciente(nome, apelido)))"
     )
     .order("created_at", { ascending: false });
 
@@ -77,6 +77,8 @@ export async function listarNotasFiscaisEmitidas() {
       ambiente: n.ambiente,
       erros: n.erros,
       ultimoErro: n.ultimo_erro,
+      tentativas: n.tentativas,
+      xmlDps: n.xml_dps,
       daCobranca: n.cobranca != null,
       criadoEm: n.created_at,
       valor: viaRecebimento?.valor_aplicado ?? viaPagamento?.valor ?? viaCobranca?.valor_total,
