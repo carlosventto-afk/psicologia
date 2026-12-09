@@ -8,6 +8,7 @@ import { buscarUsuarioAtual } from "@/lib/data/usuario";
 import { PLANOS } from "@/lib/planos";
 import { hojeSaoPaulo } from "@/lib/cobranca";
 import {
+  canaisDeEntrega,
   classificarResultadoEmissao,
   competenciaPeloPagamento,
   montarAtualizacaoIncerta,
@@ -160,8 +161,18 @@ export async function emitirNotaFiscal(pagamentoId, prevState, formData) {
     })
     .eq("id", notaId);
 
+  // Mesma regra da entrega automatica (nfse-entrega.js): nota de homologacao nunca
+  // vai ao paciente, mesmo que o e-mail dele esteja cadastrado.
+  const entregaPorEmail = canaisDeEntrega({
+    ambiente,
+    tomador: { email: recebimentoSessao.Sessao.Paciente.email },
+    optInWhatsapp: false,
+    jaEnviadoEmail: false,
+    jaEnviadoWhatsapp: false,
+  }).email;
+
   let avisoEmail;
-  if (resultado.autorizada && recebimentoSessao.Sessao.Paciente.email) {
+  if (resultado.autorizada && entregaPorEmail) {
     try {
       await enviarEmailNotaFiscal({
         paraEmail: recebimentoSessao.Sessao.Paciente.email,

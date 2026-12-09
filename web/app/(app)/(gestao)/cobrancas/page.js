@@ -38,6 +38,7 @@ export default async function PaginaCobrancas({ searchParams }) {
   if (mesValido) filtrosDoRelatorio.set("mes", mesValido);
   if (pacienteId) filtrosDoRelatorio.set("paciente", String(pacienteId));
   const urlRelatorio = `/cobrancas/relatorio${filtrosDoRelatorio.size ? `?${filtrosDoRelatorio}` : ""}`;
+  const urlEnvio = `/cobrancas/enviar${filtrosDoRelatorio.size ? `?${filtrosDoRelatorio}` : ""}`;
 
   return (
     <div className="space-y-4">
@@ -46,6 +47,9 @@ export default async function PaginaCobrancas({ searchParams }) {
         <div className="flex flex-wrap gap-2">
           <Link href={urlRelatorio} className="btn-outline">
             Relatório em aberto
+          </Link>
+          <Link href={urlEnvio} className="btn-outline">
+            Enviar cobranças
           </Link>
           <Link href="/cobrancas/nova" className="btn-primary">
             Nova cobrança

@@ -9,6 +9,7 @@ import {
   porDataEHorario,
 } from "@/lib/cobranca";
 import { CAMPOS_DO_RELATORIO, montarCobrancaDoRelatorio } from "@/lib/relatorio-cobrancas";
+import { CAMPOS_DO_ENVIO, montarCobrancaParaEnvio } from "@/lib/cobranca-envio";
 
 const CAMPOS_SESSAO =
   "id, data, horario, valor, status, Realizado, RecebimentoSessao(valor_aplicado), CobrancaSessao(ativa)";
@@ -113,7 +114,7 @@ export async function buscarCobranca(id) {
   const { data, error } = await supabase
     .from("Cobranca")
     .select(
-      "id, owner, created_at, paciente, valor_total, tipo_documento, situacao, periodo_referencia, recebida_em, responsavel_financeiro, emissao_por, nota_pendencia, Paciente(id, nome, apelido, documento), ResponsavelFinanceiro:responsavel_financeiro(id, nome, paciente_vinculado), Recebimento:recebimento(id, data_recebimento, valor_total, forma_pagamento, conta), CobrancaSessao(id, ativa, valor, Sessao(id, data, horario, Paciente(nome)))"
+      "id, owner, created_at, paciente, valor_total, tipo_documento, situacao, periodo_referencia, recebida_em, responsavel_financeiro, emissao_por, nota_pendencia, Paciente(id, nome, apelido, documento, email, telefone, consultorio), ResponsavelFinanceiro:responsavel_financeiro(id, nome, email, telefone, paciente_vinculado), Recebimento:recebimento(id, data_recebimento, valor_total, forma_pagamento, conta), CobrancaSessao(id, ativa, valor, Sessao(id, data, horario, Paciente(nome)))"
     )
     .eq("id", id)
     .maybeSingle();
@@ -134,16 +135,35 @@ export async function buscarCobranca(id) {
   });
 
   // Chave PIX de quem e dono da cobranca, para o texto que vai ao paciente. Sem
-  // ela (ou se a leitura falhar) o texto sai sem a chave.
+  // ela (ou se a leitura falhar) o texto sai sem a chave. Nome e e-mail do dono e o
+  // e-mail de atendimento do consultorio do paciente servem ao envio por e-mail: a
+  // resposta do paciente vai para o consultorio e, sem ele, para a conta.
   let chavePix = null;
+  let profissional = null;
   if (base.situacao === "aberta") {
-    const { data: dono } = await supabase.from("Usuarios").select("chave_pix").eq("id_user", base.owner).maybeSingle();
+    const { data: dono } = await supabase
+      .from("Usuarios")
+      .select("chave_pix, nome, email")
+      .eq("id_user", base.owner)
+      .maybeSingle();
     chavePix = dono?.chave_pix ?? null;
+    let emailDoConsultorio = null;
+    if (paciente?.consultorio) {
+      const { data: consultorio } = await supabase
+        .from("Consultorio")
+        .select("email_atendimento")
+        .eq("id", paciente.consultorio)
+        .maybeSingle();
+      emailDoConsultorio = consultorio?.email_atendimento ?? null;
+    }
+    const emailResposta = [emailDoConsultorio, dono?.email].map((v) => String(v ?? "").trim()).find(Boolean) ?? null;
+    profissional = { nome: dono?.nome ?? "", emailResposta };
   }
 
   return {
     ...base,
     chavePix,
+    profissional,
     notas,
     valor_total: Number(base.valor_total),
     paciente: normalizarIds(paciente, ["id"]),
@@ -180,16 +200,16 @@ export async function buscarCobranca(id) {
   };
 }
 
-// Cobrancas em aberto com o que a mensagem ao paciente precisa. Le em paginas: o
-// Supabase corta em 1000 linhas, e o total do relatorio nao pode sair menor.
-export async function listarCobrancasParaRelatorio({ pacienteId, periodo } = {}) {
-  const supabase = await createClient();
+// Cobrancas em aberto, com os campos pedidos e os filtros de paciente e mes da lista
+// de cobrancas. Le em paginas: o Supabase corta em 1000 linhas, e o total do
+// relatorio e a lista de envio nao podem sair menores.
+async function lerCobrancasAbertas(supabase, campos, { pacienteId, periodo }) {
   const POR_PAGINA = 1000;
   const data = [];
   for (let de = 0; ; de += POR_PAGINA) {
     const { data: pagina, error } = await supabase
       .from("Cobranca")
-      .select(CAMPOS_DO_RELATORIO)
+      .select(campos)
       .eq("situacao", "aberta")
       .order("id")
       .range(de, de + POR_PAGINA - 1);
@@ -198,23 +218,52 @@ export async function listarCobrancasParaRelatorio({ pacienteId, periodo } = {})
     if (pagina.length < POR_PAGINA) break;
   }
 
-  // Mesmos filtros de paciente e mes da lista de cobrancas.
-  const filtradas = data.filter((c) => {
+  return data.filter((c) => {
     const vinculos = c.CobrancaSessao ?? [];
     const doPaciente =
       !pacienteId || Number(c.paciente) === pacienteId || vinculos.some((v) => Number(v.Sessao?.paciente) === pacienteId);
     return doPaciente && (!periodo || cobrancaNoMes(c, periodo, vinculos.map((v) => v.Sessao?.data).filter(Boolean)));
   });
+}
 
-  // Chave PIX de quem e dono de cada cobranca, como na tela da cobranca.
+// Chave PIX de quem e dono de cada cobranca, como na tela da cobranca.
+async function chavesPixDosDonos(supabase, linhas) {
   const chaves = new Map();
-  const donos = [...new Set(filtradas.map((c) => c.owner))];
+  const donos = [...new Set(linhas.map((c) => c.owner))];
   if (donos.length > 0) {
     const { data: usuarios } = await supabase.from("Usuarios").select("id_user, chave_pix").in("id_user", donos);
     for (const u of usuarios ?? []) chaves.set(u.id_user, u.chave_pix);
   }
+  return chaves;
+}
 
-  return filtradas.map((c) => montarCobrancaDoRelatorio(c, chaves.get(c.owner) ?? null));
+// Cobrancas em aberto com o que a mensagem ao paciente precisa.
+export async function listarCobrancasParaRelatorio({ pacienteId, periodo } = {}) {
+  const supabase = await createClient();
+  const linhas = await lerCobrancasAbertas(supabase, CAMPOS_DO_RELATORIO, { pacienteId, periodo });
+  const chaves = await chavesPixDosDonos(supabase, linhas);
+  return linhas.map((c) => montarCobrancaDoRelatorio(c, chaves.get(c.owner) ?? null));
+}
+
+// As mesmas cobrancas, com contatos e envios ja feitos, para a tela de envio.
+export async function listarCobrancasParaEnvio({ pacienteId, periodo } = {}) {
+  const supabase = await createClient();
+  const linhas = await lerCobrancasAbertas(supabase, CAMPOS_DO_ENVIO, { pacienteId, periodo });
+  const chaves = await chavesPixDosDonos(supabase, linhas);
+  return linhas.map((c) => montarCobrancaParaEnvio(c, chaves.get(c.owner) ?? null));
+}
+
+// Envios ja feitos da cobranca, do mais recente para o mais antigo.
+export async function listarEnviosDaCobranca(cobrancaId) {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("CobrancaEnvio")
+    .select("id, created_at, destinatario, situacao, erro")
+    .eq("cobranca", cobrancaId)
+    .order("created_at", { ascending: false })
+    .limit(20);
+  if (error) throw new Error(error.message);
+  return data ?? [];
 }
 
 export async function listarSessoesElegiveis(pacienteId, intervalo) {
