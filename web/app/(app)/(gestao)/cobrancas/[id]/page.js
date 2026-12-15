@@ -18,6 +18,8 @@ import EmitirNotaCobrancaBotao from "@/components/EmitirNotaCobrancaBotao";
 import TextoCobrancaCopiar from "@/components/TextoCobrancaCopiar";
 import { hojeSaoPaulo, textoDeCobranca } from "@/lib/cobranca";
 import { rotuloBotaoNota } from "@/lib/nota-fiscal";
+import AlterarDocumentoSelect from "@/components/AlterarDocumentoSelect";
+import EditarRecebimentoForm from "@/components/EditarRecebimentoForm";
 import SituacaoCobrancaBadge, { ROTULOS_DOCUMENTO, dataBR } from "@/components/SituacaoCobrancaBadge";
 
 export default async function PaginaCobranca({ params }) {
@@ -78,10 +80,14 @@ export default async function PaginaCobranca({ params }) {
         <p>
           <span className="font-semibold text-navy">Valor total:</span> {formatarMoeda(cobranca.valor_total)}
         </p>
-        <p>
-          <span className="font-semibold text-navy">Documento:</span>{" "}
-          {ROTULOS_DOCUMENTO[cobranca.tipo_documento] ?? cobranca.tipo_documento}
-        </p>
+        {aberta || recebida ? (
+          <AlterarDocumentoSelect cobrancaId={cobranca.id} valorAtual={cobranca.tipo_documento} />
+        ) : (
+          <p>
+            <span className="font-semibold text-navy">Documento:</span>{" "}
+            {ROTULOS_DOCUMENTO[cobranca.tipo_documento] ?? cobranca.tipo_documento}
+          </p>
+        )}
         {cobranca.ResponsavelFinanceiro && (
           <p>
             <span className="font-semibold text-navy">Responsável financeiro:</span>{" "}
@@ -182,6 +188,9 @@ export default async function PaginaCobranca({ params }) {
             <Link href="/notas-fiscais" className="link inline-block pt-1">
               Ver notas fiscais
             </Link>
+          )}
+          {rec && contas.length > 0 && (
+            <EditarRecebimentoForm cobrancaId={cobranca.id} recebimento={rec} contas={contas} />
           )}
         </div>
       )}
