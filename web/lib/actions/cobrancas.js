@@ -354,6 +354,62 @@ export async function enviarCobrancaPorEmail(cobrancaId, texto, { atualizar = tr
   return resultado.ok ? { ok: true, para: destino.email } : { error: mensagemErroDoProvedor(resultado) };
 }
 
+export async function alterarTipoDocumento(cobrancaId, tipoDocumento) {
+  if (!TIPOS.includes(tipoDocumento)) return { error: "Tipo de documento inválido." };
+
+  const supabase = await createClient();
+  const emissao = resolverEmissaoPor(tipoDocumento, "cobranca");
+
+  const { error } = await supabase
+    .from("Cobranca")
+    .update({ tipo_documento: tipoDocumento, emissao_por: emissao.valor })
+    .eq("id", cobrancaId);
+  if (error) return { error: mensagemErroCobranca(error) };
+
+  revalidatePath(`/cobrancas/${cobrancaId}`);
+  revalidatePath("/cobrancas");
+  revalidatePath("/notas-fiscais");
+  return { ok: true };
+}
+
+export async function editarRecebimento(cobrancaId, { data, conta, forma }) {
+  if (!data) return { error: "Informe a data do recebimento." };
+  if (!conta) return { error: "Selecione uma conta." };
+  if (!["Dinheiro", "Pix", "Cartão"].includes(forma)) return { error: "Forma de pagamento inválida." };
+
+  const supabase = await createClient();
+
+  const { data: cob } = await supabase
+    .from("Cobranca")
+    .select("recebimento, paciente")
+    .eq("id", cobrancaId)
+    .maybeSingle();
+  if (!cob?.recebimento) return { error: "Cobrança sem recebimento." };
+
+  const { data: rec } = await supabase
+    .from("Recebimento")
+    .select("lancamento")
+    .eq("id", cob.recebimento)
+    .maybeSingle();
+
+  const { error: erroRec } = await supabase
+    .from("Recebimento")
+    .update({ data_recebimento: data, conta: Number(conta), forma_pagamento: forma })
+    .eq("id", cob.recebimento);
+  if (erroRec) return { error: erroRec.message };
+
+  if (rec?.lancamento) {
+    await supabase
+      .from("LancamentoFinanceiro")
+      .update({ data, conta: Number(conta) })
+      .eq("id", rec.lancamento);
+  }
+
+  revalidarTudo(cob.paciente ? Number(cob.paciente) : null);
+  revalidatePath(`/cobrancas/${cobrancaId}`);
+  return { ok: true };
+}
+
 export async function cancelarCobranca(cobrancaId) {
   const supabase = await createClient();
 
