@@ -274,8 +274,16 @@ export default async function PaginaDetalhePaciente({ params, searchParams }) {
                   key={s.id}
                   className="card flex flex-col gap-2 px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between"
                 >
-                  <span>
-                    {s.data} ({diaDaSemanaAbreviado(s.data)}) {s.horario?.slice(0, 5)}
+                  <span className="flex items-center gap-2">
+                    <span>
+                      {s.data} ({diaDaSemanaAbreviado(s.data)}) {s.horario?.slice(0, 5)}
+                    </span>
+                    <Link
+                      href={`/sessoes/${s.id}/editar?voltarPara=${encodeURIComponent(`/pacientes/${pacienteId}?aba=sessoes`)}`}
+                      className="link text-xs"
+                    >
+                      Editar
+                    </Link>
                   </span>
                   <div className="flex flex-wrap items-center gap-3">
                     <span className="text-muted">{s.tipo_sessao}</span>
