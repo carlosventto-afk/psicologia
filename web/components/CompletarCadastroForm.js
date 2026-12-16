@@ -2,7 +2,7 @@
 
 import { useActionState } from "react";
 import { enviarPropostaCompletarCadastro } from "@/lib/actions/completar-cadastro";
-import { CAMPOS_COMPLETAR_CADASTRO } from "@/lib/completar-cadastro-campos";
+import { CAMPOS_COMPLETAR_CADASTRO, CAMPOS_ANAMNESE_PACIENTE } from "@/lib/completar-cadastro-campos";
 
 const estadoInicial = {};
 
@@ -40,6 +40,26 @@ export default function CompletarCadastroForm({ token, dados }) {
               id={chave}
               name={chave}
               type={tipo}
+              defaultValue={dados[chave] ?? ""}
+              className="field"
+            />
+          </div>
+        ))}
+
+        <hr className="border-border" />
+        <p className="text-sm text-muted">
+          Responda o que souber — seu profissional vai revisar antes de salvar.
+        </p>
+
+        {CAMPOS_ANAMNESE_PACIENTE.map(({ chave, rotulo }) => (
+          <div key={chave}>
+            <label htmlFor={chave} className="block text-sm font-semibold text-navy">
+              {rotulo}
+            </label>
+            <textarea
+              id={chave}
+              name={chave}
+              rows={2}
               defaultValue={dados[chave] ?? ""}
               className="field"
             />

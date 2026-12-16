@@ -1,11 +1,11 @@
 "use client";
 
 import { useActionState } from "react";
-import { CAMPOS_COMPLETAR_CADASTRO } from "@/lib/completar-cadastro-campos";
+import { CAMPOS_COMPLETAR_CADASTRO, CAMPOS_ANAMNESE_PACIENTE } from "@/lib/completar-cadastro-campos";
 
 const estadoInicial = {};
 
-export default function PropostaCadastroForm({ paciente, proposta, acaoAceitar, acaoRejeitar }) {
+export default function PropostaCadastroForm({ paciente, proposta, anamnese, acaoAceitar, acaoRejeitar }) {
   const [stateAceitar, formActionAceitar, pendingAceitar] = useActionState(acaoAceitar, estadoInicial);
   const [stateRejeitar, formActionRejeitar, pendingRejeitar] = useActionState(acaoRejeitar, estadoInicial);
 
@@ -45,6 +45,35 @@ export default function PropostaCadastroForm({ paciente, proposta, acaoAceitar, 
             </div>
           );
         })}
+
+        {CAMPOS_ANAMNESE_PACIENTE.some(({ chave }) => proposta[`${chave}_pendente`]) && (
+          <>
+            <hr className="border-border" />
+            <p className="text-sm font-semibold text-navy">Anamnese</p>
+            {CAMPOS_ANAMNESE_PACIENTE.map(({ chave, rotulo }) => {
+              const pendente = proposta[`${chave}_pendente`];
+              if (!pendente) return null;
+              const atual = anamnese?.[chave];
+              return (
+                <div key={chave} className="flex items-start gap-3">
+                  <input
+                    type="checkbox"
+                    id={`campo_${chave}`}
+                    name="campos"
+                    value={chave}
+                    defaultChecked
+                    className="mt-1"
+                  />
+                  <label htmlFor={`campo_${chave}`} className="text-sm flex-1">
+                    <span className="block font-semibold text-navy">{rotulo}</span>
+                    <span className="block text-muted">Atual: {atual || "—"}</span>
+                    <span className="block whitespace-pre-line">Proposto: {pendente}</span>
+                  </label>
+                </div>
+              );
+            })}
+          </>
+        )}
 
         {stateAceitar?.error && <p className="text-sm text-red-600">{stateAceitar.error}</p>}
 

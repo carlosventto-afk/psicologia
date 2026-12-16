@@ -31,6 +31,16 @@ export async function gerarLinkCompletarCadastro(pacienteId, prevState, formData
 
 export async function enviarPropostaCompletarCadastro(token, prevState, formData) {
   const supabase = await createClient();
+
+  const anamnese = {};
+  for (const chave of [
+    "medicacao_em_uso", "medico_responsavel", "terapia_desde", "queixa_inicial",
+    "historico_familiar", "tratamento_anterior", "uso_substancias", "expectativas",
+  ]) {
+    const v = formData.get(chave);
+    if (v) anamnese[chave] = v;
+  }
+
   const { error } = await supabase.rpc("enviar_proposta_completar_cadastro", {
     p_token: token,
     p_telefone: formData.get("telefone") || null,
@@ -40,6 +50,7 @@ export async function enviarPropostaCompletarCadastro(token, prevState, formData
     p_rg_numero: formData.get("rg_numero") || null,
     p_rg_data_expedicao: formData.get("rg_data_expedicao") || null,
     p_rg_orgao_emissor: formData.get("rg_orgao_emissor") || null,
+    p_anamnese: anamnese,
   });
 
   if (error) return { error: mensagemAmigavel(error) };
