@@ -9,7 +9,7 @@ export async function buscarDadosCompletarCadastro(token) {
 }
 
 const CAMPOS_SELECT =
-  "id, status, telefone_pendente, email_pendente, endereco_pendente, cpf_pendente, rg_numero_pendente, rg_data_expedicao_pendente, rg_orgao_emissor_pendente, criado_em, decidido_em";
+  "id, status, telefone_pendente, email_pendente, endereco_pendente, cpf_pendente, rg_numero_pendente, rg_data_expedicao_pendente, rg_orgao_emissor_pendente, medicacao_em_uso_pendente, medico_responsavel_pendente, terapia_desde_pendente, queixa_inicial_pendente, historico_familiar_pendente, tratamento_anterior_pendente, uso_substancias_pendente, expectativas_pendente, criado_em, decidido_em";
 
 export async function buscarPropostaAtiva(pacienteId) {
   const supabase = await createClient();
