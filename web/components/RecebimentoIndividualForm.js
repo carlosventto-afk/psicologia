@@ -1,6 +1,7 @@
 "use client";
 
 import { useActionState } from "react";
+import { escolherResponsavel } from "@/lib/cobranca";
 
 const estadoInicial = {};
 
@@ -19,7 +20,7 @@ export default function RecebimentoIndividualForm({ action, valor, contas, respo
         <label htmlFor="responsavel_financeiro" className="block text-sm font-semibold text-navy">
           Responsável financeiro
         </label>
-        <select id="responsavel_financeiro" name="responsavel_financeiro" required defaultValue={responsaveis.length === 1 ? responsaveis[0].id : ""} className="field">
+        <select id="responsavel_financeiro" name="responsavel_financeiro" required defaultValue={escolherResponsavel(responsaveis).id ?? ""} className="field">
           <option value="" disabled>
             Selecione
           </option>

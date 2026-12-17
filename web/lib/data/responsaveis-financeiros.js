@@ -1,28 +1,40 @@
 import { createClient } from "@/lib/supabase/server";
 import { normalizarIds, normalizarIdsLista } from "@/lib/normalizar-ids";
 
+// Campos do responsavel lidos a partir do vinculo. O documento vem da ficha de
+// paciente de quem paga, quando ele tambem e paciente.
+export const CAMPOS_VINCULO_RESPONSAVEL =
+  "paciente, principal, ResponsavelFinanceiro!inner(id, nome, cpf_cnpj, telefone, email, paciente_vinculado, Paciente:paciente_vinculado(documento, nota_por_sessao))";
+
+export function responsavelDoVinculo(v) {
+  const r = v.ResponsavelFinanceiro;
+  return normalizarIds(
+    {
+      id: r.id,
+      nome: r.nome,
+      cpf_cnpj: r.cpf_cnpj,
+      telefone: r.telefone,
+      email: r.email,
+      paciente_vinculado: r.paciente_vinculado,
+      documento: r.Paciente?.documento,
+      nota_por_sessao: r.Paciente?.nota_por_sessao === true,
+      principal: v.principal === true,
+      eh_proprio: r.paciente_vinculado != null && Number(r.paciente_vinculado) === Number(v.paciente),
+    },
+    ["id", "paciente_vinculado"]
+  );
+}
+
 export async function listarResponsaveisDoPaciente(pacienteId) {
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("PacienteResponsavelFinanceiro")
-    .select("ResponsavelFinanceiro!inner(id, nome, cpf_cnpj, telefone, email, paciente_vinculado)")
+    .select(CAMPOS_VINCULO_RESPONSAVEL)
     .eq("paciente", pacienteId);
 
   if (error) throw new Error(error.message);
 
-  return data.map((v) =>
-    normalizarIds(
-      {
-        id: v.ResponsavelFinanceiro.id,
-        nome: v.ResponsavelFinanceiro.nome,
-        cpf_cnpj: v.ResponsavelFinanceiro.cpf_cnpj,
-        telefone: v.ResponsavelFinanceiro.telefone,
-        email: v.ResponsavelFinanceiro.email,
-        eh_proprio: Number(v.ResponsavelFinanceiro.paciente_vinculado) === Number(pacienteId),
-      },
-      ["id"]
-    )
-  );
+  return data.map(responsavelDoVinculo);
 }
 
 export async function listarResponsaveisParaVincular(pacienteId) {

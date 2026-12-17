@@ -3,7 +3,7 @@
 import { useActionState, useState } from "react";
 import { criarCobranca } from "@/lib/actions/cobrancas";
 import { formatarMoeda } from "@/lib/formatar-moeda";
-import { sessoesMarcadasPorPadrao, totalSelecionado } from "@/lib/cobranca";
+import { documentoDaCobranca, escolherResponsavel, sessoesMarcadasPorPadrao, totalSelecionado } from "@/lib/cobranca";
 
 const estadoInicial = {};
 
@@ -17,9 +17,17 @@ function dataBR(iso) {
 export default function AgruparSessoesForm({ pacienteId, sessoes, tipoDocumentoPadrao, emissaoPorPadrao, responsaveis }) {
   const [state, formAction, pending] = useActionState(criarCobranca, estadoInicial);
   const [marcadas, setMarcadas] = useState(() => sessoesMarcadasPorPadrao(sessoes));
-  const [tipo, setTipo] = useState(tipoDocumentoPadrao);
-  const [emissaoPor, setEmissaoPor] = useState(emissaoPorPadrao ?? "cobranca");
-  const [responsavel, setResponsavel] = useState("");
+  // Documento e emissao seguem quem paga, ate o usuario escolher outro.
+  const [tipoEscolhido, setTipo] = useState(null);
+  const [emissaoEscolhida, setEmissaoPor] = useState(null);
+  const [responsavel, setResponsavel] = useState(() => String(escolherResponsavel(responsaveis).id ?? ""));
+  const pagador = responsaveis.find((r) => String(r.id) === responsavel);
+  const padrao = documentoDaCobranca(pagador, {
+    tipoDocumento: tipoDocumentoPadrao,
+    emissaoPor: emissaoPorPadrao ?? "cobranca",
+  });
+  const tipo = tipoEscolhido ?? padrao.tipoDocumento;
+  const emissaoPor = emissaoEscolhida ?? padrao.emissaoPor;
 
   const marcadasAtuais = marcadas.filter((id) => sessoes.some((s) => s.id === id));
   const semResponsavel = responsaveis.length === 0;

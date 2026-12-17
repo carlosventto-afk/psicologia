@@ -284,7 +284,7 @@ export async function emitirNotasDaCobranca(supabase, cobrancaId, { owner } = {}
     }
 
     const usuario = usuarioRes.data;
-    const tomador = escolherTomador({
+    const tomadorEscolhido = escolherTomador({
       responsavel: responsavelParaTomador({
         responsavel: respRes.data,
         pacienteId: cobranca.paciente,
@@ -292,6 +292,11 @@ export async function emitirNotasDaCobranca(supabase, cobrancaId, { owner } = {}
       }),
       paciente: pacRes.data,
     });
+    // Quem paga, quando também é paciente: a descrição cita só os atendidos que não são ele.
+    const tomador = {
+      ...tomadorEscolhido,
+      pacienteId: tomadorEscolhido.origem === "paciente" ? cobranca.paciente : (vinculadoId ?? null),
+    };
 
     const pre = validarPreCondicoes({ fiscal, usuario, tomador, hoje: hojeSaoPaulo() });
     if (!pre.ok) return { notas: ativas.map(resumo), pendencia: pre.motivo };

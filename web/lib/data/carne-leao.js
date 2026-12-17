@@ -2,12 +2,26 @@ import { createClient } from "@/lib/supabase/server";
 import { normalizarIdsLista } from "@/lib/normalizar-ids";
 import { cpfValido } from "@/lib/carne-leao-txt";
 import { formatarNomePaciente } from "@/lib/formatar-nome-paciente";
+import { documentoDoRecebimento } from "@/lib/cobranca";
+import { responsavelParaTomador } from "@/lib/nota-fiscal";
+import { lerEmPaginas } from "@/lib/ler-em-paginas";
 
 // pagamentoId aqui é o id de RecebimentoSessao (nao mais PagamentoSessao) —
 // nome do campo mantido de proposito pra nao exigir mudanca nos 3
 // consumidores que so repassam esse id sem exibir o nome do campo.
 const SELECT_RECEBIMENTO_SESSAO =
-  "id, valor_aplicado, carne_leao_gerado_em, Recebimento!inner(data_recebimento, ResponsavelFinanceiro:responsavel_financeiro(nome, cpf_cnpj, paciente_vinculado)), Sessao!inner(data, Paciente!inner(id, nome, apelido, cpf, documento))";
+  "id, valor_aplicado, carne_leao_gerado_em, Recebimento!inner(data_recebimento, Cobranca(tipo_documento), ResponsavelFinanceiro:responsavel_financeiro(nome, cpf_cnpj, paciente_vinculado, Paciente:paciente_vinculado(cpf))), Sessao!inner(data, Paciente!inner(id, nome, apelido, cpf, documento))";
+
+// Recebimento de cobranca segue o documento dela; avulso, o cadastro do paciente.
+// O documento depende de duas tabelas, entao o filtro e feito aqui e nao na consulta.
+function usaReceitaSaude(rs) {
+  return (
+    documentoDoRecebimento({
+      cobranca: rs.Recebimento.Cobranca?.[0] ?? null,
+      documentoPaciente: rs.Sessao.Paciente.documento,
+    }) === "recibo"
+  );
+}
 
 function elegivel(p) {
   return cpfValido(p.cpfPagador) && cpfValido(p.cpfBeneficiario);
@@ -21,7 +35,13 @@ function resolverRecebimentoSessao(rs) {
   // do Paciente, já que o ResponsavelFinanceiro "proprio" nunca tem cpf_cnpj
   // preenchido (só nome, ver Tasks 4/17/27).
   const ehProprio = responsavel?.paciente_vinculado === paciente.id;
-  const cpfPagador = ehProprio ? paciente.cpf || null : responsavel?.cpf_cnpj || null;
+  // Pagador que e outro paciente: sem CPF no responsavel, vale o do cadastro dele.
+  const pagador = responsavelParaTomador({
+    responsavel,
+    pacienteId: paciente.id,
+    pacienteVinculado: responsavel?.Paciente,
+  });
+  const cpfPagador = ehProprio ? paciente.cpf || null : pagador?.cpf_cnpj || null;
 
   return {
     pagamentoId: rs.id,
@@ -48,30 +68,27 @@ export async function listarPagamentosElegiveis({ dataInicio, dataFim }, opcoes 
 
   const supabase = opcoes.supabase ?? (await createClient());
 
-  let query = supabase
-    .from("RecebimentoSessao")
-    .select(SELECT_RECEBIMENTO_SESSAO)
-    .eq("Sessao.Paciente.documento", "recibo")
-    .gte("Recebimento.data_recebimento", dataInicio)
-    .lte("Recebimento.data_recebimento", dataFim)
-    .order("data_recebimento", { referencedTable: "Recebimento" });
+  const montarQuery = () => {
+    let query = supabase
+      .from("RecebimentoSessao")
+      .select(SELECT_RECEBIMENTO_SESSAO)
+      .gte("Recebimento.data_recebimento", dataInicio)
+      .lte("Recebimento.data_recebimento", dataFim)
+      .order("id");
 
-  if (opcoes.ownerId) {
-    query = query.eq("Sessao.owner", opcoes.ownerId);
-  }
+    if (opcoes.ownerId) query = query.eq("Sessao.owner", opcoes.ownerId);
 
-  // Geração automática (item 9) nunca deve incluir um pagamento já
-  // marcado como gerado (item 10) — a geração manual, ao contrário,
-  // continua listando tudo e só avisa o operador na UI.
-  if (opcoes.excluirJaGerados) {
-    query = query.is("carne_leao_gerado_em", null);
-  }
+    // Geração automática (item 9) nunca deve incluir um pagamento já
+    // marcado como gerado (item 10) — a geração manual, ao contrário,
+    // continua listando tudo e só avisa o operador na UI.
+    if (opcoes.excluirJaGerados) query = query.is("carne_leao_gerado_em", null);
+    return query;
+  };
 
-  const { data, error } = await query;
-
-  if (error) throw new Error(error.message);
-
-  const resolvidos = normalizarIdsLista(data, ["id"]).map(resolverRecebimentoSessao);
+  const data = (await lerEmPaginas(montarQuery)).filter(usaReceitaSaude);
+  const resolvidos = normalizarIdsLista(data, ["id"])
+    .map(resolverRecebimentoSessao)
+    .sort((a, b) => String(a.dataPagamento).localeCompare(String(b.dataPagamento)));
 
   return {
     elegiveis: resolvidos.filter(elegivel),
@@ -87,13 +104,12 @@ export async function buscarPagamentosPorIds(ids, { dataInicio, dataFim }) {
     .from("RecebimentoSessao")
     .select(SELECT_RECEBIMENTO_SESSAO)
     .in("id", ids)
-    .eq("Sessao.Paciente.documento", "recibo")
     .gte("Recebimento.data_recebimento", dataInicio)
     .lte("Recebimento.data_recebimento", dataFim);
 
   if (error) throw new Error(error.message);
 
-  return normalizarIdsLista(data, ["id"])
+  return normalizarIdsLista(data.filter(usaReceitaSaude), ["id"])
     .map(resolverRecebimentoSessao)
     .filter(elegivel);
 }

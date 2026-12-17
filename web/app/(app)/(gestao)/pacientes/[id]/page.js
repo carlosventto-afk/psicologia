@@ -13,7 +13,12 @@ import { usarCreditoNaSessao, excluirRecebimento } from "@/lib/actions/recebimen
 import UsarCreditoBotao from "@/components/UsarCreditoBotao";
 import DesfazerRecebimentoBotao from "@/components/DesfazerRecebimentoBotao";
 import { listarResponsaveisDoPaciente, listarResponsaveisParaVincular } from "@/lib/data/responsaveis-financeiros";
-import { vincularResponsavelExistente, criarEVincularResponsavel, desvincularResponsavel } from "@/lib/actions/responsaveis-financeiros";
+import {
+  vincularResponsavelExistente,
+  criarEVincularResponsavel,
+  desvincularResponsavel,
+  definirResponsavelPrincipal,
+} from "@/lib/actions/responsaveis-financeiros";
 import ResponsaveisFinanceirosPaciente from "@/components/ResponsaveisFinanceirosPaciente";
 import { listarSessoesElegiveis, listarCobrancas } from "@/lib/data/cobrancas";
 import { listarContas } from "@/lib/data/contas";
@@ -189,6 +194,7 @@ export default async function PaginaDetalhePaciente({ params, searchParams }) {
               vincularExistenteAction={vincularAcaoComId}
               criarEVincularAction={criarEVincularAcaoComId}
               onDesvincular={desvincularAcaoComId}
+              onDefinirPrincipal={definirResponsavelPrincipal.bind(null, pacienteId)}
             />
           </div>
         </div>

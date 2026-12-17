@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import { normalizarIds, normalizarIdsLista } from "@/lib/normalizar-ids";
+import { CAMPOS_VINCULO_RESPONSAVEL, responsavelDoVinculo } from "@/lib/data/responsaveis-financeiros";
 import { sessaoDocumentada } from "@/lib/nota-fiscal";
 import {
   sessaoElegivel,
@@ -114,7 +115,7 @@ export async function buscarCobranca(id) {
   const { data, error } = await supabase
     .from("Cobranca")
     .select(
-      "id, owner, created_at, paciente, valor_total, tipo_documento, situacao, periodo_referencia, recebida_em, responsavel_financeiro, emissao_por, nota_pendencia, Paciente(id, nome, apelido, documento, email, telefone, consultorio), ResponsavelFinanceiro:responsavel_financeiro(id, nome, email, telefone, paciente_vinculado), Recebimento:recebimento(id, data_recebimento, valor_total, forma_pagamento, conta), CobrancaSessao(id, ativa, valor, Sessao(id, data, horario, Paciente(nome)))"
+      "id, owner, created_at, paciente, valor_total, tipo_documento, situacao, periodo_referencia, recebida_em, responsavel_financeiro, emissao_por, nota_pendencia, Paciente(id, nome, apelido, documento, email, telefone, consultorio), ResponsavelFinanceiro:responsavel_financeiro(id, nome, email, telefone, paciente_vinculado, Paciente:paciente_vinculado(email, telefone)), Recebimento:recebimento(id, data_recebimento, valor_total, forma_pagamento, conta), CobrancaSessao(id, ativa, valor, Sessao(id, data, horario, Paciente(nome)))"
     )
     .eq("id", id)
     .maybeSingle();
@@ -318,7 +319,7 @@ export async function listarPacientesComPendencias(intervalo) {
   const ids = grupos.map((g) => g.paciente.id);
   const { data: vinculos, error: erroResp } = await supabase
     .from("PacienteResponsavelFinanceiro")
-    .select("paciente, ResponsavelFinanceiro!inner(id, nome, paciente_vinculado)")
+    .select(CAMPOS_VINCULO_RESPONSAVEL)
     .in("paciente", ids);
   if (erroResp) throw new Error(erroResp.message);
 
@@ -326,11 +327,7 @@ export async function listarPacientesComPendencias(intervalo) {
   for (const v of vinculos ?? []) {
     const pid = Number(v.paciente);
     const lista = porPaciente.get(pid) ?? [];
-    lista.push({
-      id: Number(v.ResponsavelFinanceiro.id),
-      nome: v.ResponsavelFinanceiro.nome,
-      eh_proprio: Number(v.ResponsavelFinanceiro.paciente_vinculado) === pid,
-    });
+    lista.push(responsavelDoVinculo(v));
     porPaciente.set(pid, lista);
   }
   return grupos.map((g) => ({ ...g, responsaveis: porPaciente.get(Number(g.paciente.id)) ?? [] }));

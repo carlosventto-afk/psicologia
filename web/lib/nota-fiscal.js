@@ -67,14 +67,18 @@ export function montarDescricaoNotaComPaciente({ datasISO, pacientes, nomeProfis
   return `Atendimento(s) psicológico(s) em ${formatarListaDatasCompacta(datasISO)} Atendimento ao(à) Sr.(a):  ${quem} Serviço prestado por: ${nomeProfissional} CRP: ${crp}`;
 }
 
-// Escolhe a descrição da nota. Com o paciente só quando a nota sai no nome do responsável
-// financeiro e nenhum paciente da nota está marcado "não imprimir na nota fiscal" (basta um
-// marcado para a nota inteira usar a descrição padrão). pacientes: [{ nome, cpf, naoImprimir }].
-export function descricaoDaNota({ tomadorOrigem, pacientes, datasISO, nomeProfissional, crp }) {
+// Escolhe a descrição da nota. Com os pacientes quando algum deles não é o tomador (a nota sai no
+// nome de quem paga) e nenhum está marcado "não imprimir na nota fiscal" (basta um marcado para a
+// nota inteira usar a descrição padrão). pacientes: [{ id, nome, cpf, naoImprimir }].
+// tomadorPacienteId: o cadastro de paciente do tomador, quando ele também é paciente.
+export function descricaoDaNota({ tomadorOrigem, tomadorPacienteId, pacientes, datasISO, nomeProfissional, crp }) {
   const lista = pacientes ?? [];
   const comNome = lista.filter((p) => String(p?.nome ?? "").trim() !== "");
-  const imprimirPaciente =
-    tomadorOrigem === "responsavel" && comNome.length > 0 && !lista.some((p) => p?.naoImprimir === true);
+  const outraPessoa =
+    tomadorPacienteId != null && lista.every((p) => p?.id != null)
+      ? lista.some((p) => Number(p.id) !== Number(tomadorPacienteId))
+      : tomadorOrigem === "responsavel";
+  const imprimirPaciente = outraPessoa && comNome.length > 0 && !lista.some((p) => p?.naoImprimir === true);
   return imprimirPaciente
     ? montarDescricaoNotaComPaciente({ datasISO, pacientes: comNome, nomeProfissional, crp })
     : montarDescricaoNota({ datasISO, nomeProfissional, crp });
@@ -284,6 +288,7 @@ export function montarPayloadEmissao({ reserva, fiscal, plano, tomador, nomeProf
     },
     descricao_servico: descricaoDaNota({
       tomadorOrigem: tomador.origem,
+      tomadorPacienteId: tomador.pacienteId,
       pacientes: plano.pacientes,
       datasISO: plano.datasISO,
       nomeProfissional: String(nomeProfissional ?? "").trim(),
@@ -580,12 +585,3 @@ export function pendenciaParaGravar({ notas, pendencia } = {}) {
 export const MOTIVO_CERTIFICADO_VENCIDO_ATIVACAO =
   "Certificado digital vencido. Envie um novo antes de ativar a emissão automática.";
 
-// Ids de Recebimento cuja cobrança emite a nota sozinha por cobrança
-// (tipo nota_fiscal e emissao_por 'cobranca'): seus rateios não são emitidos um a um.
-export function recebimentosComEmissaoPorCobranca(cobrancas) {
-  return new Set(
-    (cobrancas ?? [])
-      .filter((c) => c.tipo_documento === "nota_fiscal" && c.emissao_por === "cobranca" && c.recebimento != null)
-      .map((c) => Number(c.recebimento)),
-  );
-}

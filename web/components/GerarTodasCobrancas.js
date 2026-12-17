@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState } from "react";
+import { useActionState, useState } from "react";
+import { listarNomes, planoDeCobrancasDoMes } from "@/lib/cobranca";
 import { formatarMoeda } from "@/lib/formatar-moeda";
 
 const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
@@ -14,15 +15,18 @@ export default function GerarTodasCobrancas({
   desfazer,
   mes,
   rotuloMes,
-  qtdCobrancas,
-  qtdSessoes,
-  total,
-  qtdFuturas,
-  deFora,
+  pacientes,
+  hoje,
 }) {
   const [state, formAction, pending] = useActionState(action, null);
   const [desfeito, desfazerAction, desfazendo] = useActionState(desfazer, null);
   const lote = (state?.ids ?? []).join(",");
+  // A previa usa a mesma regra do servidor, que recalcula tudo ao gerar.
+  const [escolhas, setEscolhas] = useState({});
+  const [separados, setSeparados] = useState([]);
+  const plano = planoDeCobrancasDoMes(pacientes, hoje, { escolhas, separados });
+  const { qtdSessoes, total, qtdFuturas, deFora, conjuntas, comEscolha } = plano;
+  const qtdCobrancas = plano.cobrancas.length;
   const jaDesfez = lote !== "" && desfeito?.lote === lote;
 
   if (qtdCobrancas === 0 && deFora.length === 0 && !state) return null;
@@ -34,7 +38,7 @@ export default function GerarTodasCobrancas({
       {qtdCobrancas > 0 && (
         <p className="text-muted">
           Uma cobrança por paciente, com {plural(qtdSessoes, "sessão pendente", "sessões pendentes")} e o documento do
-          cadastro. Para escolher sessões, documento ou juntar pacientes, use a lista abaixo.
+          cadastro de quem paga. Para escolher sessões ou documento, use a lista abaixo.
         </p>
       )}
       {qtdFuturas > 0 && (
@@ -55,12 +59,81 @@ export default function GerarTodasCobrancas({
         </div>
       )}
 
-      {qtdCobrancas > 0 && (
-        <form action={formAction}>
+      {(qtdCobrancas > 0 || comEscolha.length > 0) && (
+        <form action={formAction} className="space-y-3">
           <input type="hidden" name="mes" value={mes} />
-          <button type="submit" disabled={pending || desfazendo} className="btn-primary disabled:opacity-50">
-            {pending ? "Gerando..." : `Gerar ${plural(qtdCobrancas, "cobrança", "cobranças")} · ${formatarMoeda(total)}`}
-          </button>
+
+          {comEscolha.map((p) => {
+            const pagador = p.responsaveis.find((r) => r.id === p.responsavelId);
+            return (
+              <div key={p.id} className="flex flex-wrap items-center gap-3">
+                <label htmlFor={`responsavel_${p.id}`} className="font-semibold text-navy">
+                  Quem paga por {p.nome}?
+                </label>
+                <select
+                  id={`responsavel_${p.id}`}
+                  name={`responsavel_${p.id}`}
+                  value={p.responsavelId ?? ""}
+                  onChange={(e) => setEscolhas((a) => ({ ...a, [p.id]: e.target.value }))}
+                  className="field mt-0 sm:max-w-72"
+                >
+                  <option value="" disabled>
+                    Escolha...
+                  </option>
+                  {p.responsaveis.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.nome}
+                      {r.eh_proprio ? " (o próprio paciente)" : ""}
+                      {r.principal ? " (principal)" : ""}
+                    </option>
+                  ))}
+                </select>
+                {pagador && !pagador.principal && (
+                  <label className="flex items-center gap-2">
+                    <input type="checkbox" name={`salvar_${p.id}`} value="sim" className="h-4 w-4" />
+                    Guardar como principal
+                  </label>
+                )}
+              </div>
+            );
+          })}
+
+          {conjuntas.map((c) => (
+            <fieldset key={c.responsavelId} className="space-y-1 border-l-4 border-l-yellow-500 pl-3">
+              <legend className="sr-only">Cobrança de {c.pagador}</legend>
+              <p className="font-semibold text-navy">
+                {listarNomes(c.nomes)}: quem paga é {c.pagador}
+              </p>
+              <div className="flex flex-wrap gap-4">
+                {[
+                  { separar: false, rotulo: "Uma cobrança só" },
+                  { separar: true, rotulo: "Uma por paciente" },
+                ].map(({ separar, rotulo }) => (
+                  <label key={rotulo} className="flex items-center gap-2">
+                    <input
+                      type="radio"
+                      name={`separar_${c.responsavelId}`}
+                      value={separar ? "sim" : "nao"}
+                      checked={c.separada === separar}
+                      onChange={() =>
+                        setSeparados((a) => {
+                          const outros = a.filter((id) => id !== c.responsavelId);
+                          return separar ? [...outros, c.responsavelId] : outros;
+                        })
+                      }
+                    />
+                    {rotulo}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          ))}
+
+          {qtdCobrancas > 0 && (
+            <button type="submit" disabled={pending || desfazendo} className="btn-primary disabled:opacity-50">
+              {pending ? "Gerando..." : `Gerar ${plural(qtdCobrancas, "cobrança", "cobranças")} · ${formatarMoeda(total)}`}
+            </button>
+          )}
         </form>
       )}
 
@@ -99,6 +172,9 @@ export default function GerarTodasCobrancas({
           </ul>
         </div>
       )}
+      {state?.avisos?.map((a) => (
+        <p key={a} className="text-yellow-700">{a}</p>
+      ))}
       {state?.falhas?.length > 0 && (
         <div className="text-red-600">
           <p className="font-semibold">Não foi possível criar para:</p>

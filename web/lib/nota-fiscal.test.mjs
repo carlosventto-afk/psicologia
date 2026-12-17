@@ -686,20 +686,6 @@ test("pendenciaParaGravar: texto sem nota, null com nota, undefined sem nada", (
   assert.equal(pendenciaParaGravar({ notas: [], pendencia: "  " }), undefined);
 });
 
-import { recebimentosComEmissaoPorCobranca } from "./nota-fiscal.js";
-
-test("recebimentosComEmissaoPorCobranca: só nota_fiscal emitida por cobrança", () => {
-  const r = recebimentosComEmissaoPorCobranca([
-    { recebimento: 1, tipo_documento: "nota_fiscal", emissao_por: "cobranca" },
-    { recebimento: "2", tipo_documento: "nota_fiscal", emissao_por: "cobranca" },
-    { recebimento: 3, tipo_documento: "nota_fiscal", emissao_por: "sessao" },
-    { recebimento: 4, tipo_documento: "recibo", emissao_por: null },
-    { recebimento: null, tipo_documento: "nota_fiscal", emissao_por: "cobranca" },
-  ]);
-  assert.deepEqual([...r].sort(), [1, 2]);
-  assert.equal(recebimentosComEmissaoPorCobranca(null).size, 0);
-});
-
 test("notaVerificavelNaSefin: só pendente com erro incerto ou parada há mais de 10 min", () => {
   const agora = Date.parse("2026-11-14T12:00:00Z");
   assert.equal(notaVerificavelNaSefin({ status: "pendente", ultimo_erro: "Aguardando confirmação" }, agora), true);
@@ -857,6 +843,24 @@ test("descricaoDaNota: basta um paciente com a flag para a nota inteira usar a d
   assert.ok(
     descricaoDaNota({ tomadorOrigem: "responsavel", pacientes: [helena, joao], ...entradaDescricao }).includes("João Pedro Alves"),
   );
+});
+
+test("descricaoDaNota: cobrança da mãe e do filho cita os dois, seja qual for a origem do tomador", () => {
+  const mae = { ...helena, id: 1 };
+  const filho = { ...joao, id: 2 };
+  const comOsDois = montarDescricaoNotaComPaciente({ pacientes: [mae, filho], ...entradaDescricao });
+  for (const tomadorOrigem of ["paciente", "responsavel"]) {
+    assert.equal(descricaoDaNota({ tomadorOrigem, tomadorPacienteId: 1, pacientes: [mae, filho], ...entradaDescricao }), comOsDois);
+  }
+});
+
+test("descricaoDaNota: nota por sessão cita só o atendido que não é o tomador", () => {
+  const mae = { ...helena, id: 1 };
+  const filho = { ...joao, id: 2 };
+  const nota = (p) => descricaoDaNota({ tomadorOrigem: "paciente", tomadorPacienteId: 1, pacientes: [p], ...entradaDescricao });
+  assert.equal(nota(mae), montarDescricaoNota(entradaDescricao));
+  assert.equal(nota(filho), montarDescricaoNotaComPaciente({ pacientes: [filho], ...entradaDescricao }));
+  assert.equal(nota({ ...filho, naoImprimir: true }), montarDescricaoNota(entradaDescricao));
 });
 
 test("planejarNotas: modo cobrança junta os pacientes sem repetir, na ordem das sessões", () => {
