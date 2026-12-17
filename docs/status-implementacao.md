@@ -1068,3 +1068,5 @@ A pedido do usuário, `permissions.defaultMode` setado como `"acceptEdits"` em `
 ## Comparativo PF x PJ (item 36, 2026-11-14)
 
 Página pública `/comparativo` (Carnê-Leão x Simples Nacional, Anexo III) com captura de lead (`Lead.origem='comparativo'`, LeadNota com resumo, e-mail ao ADM). Migration `20261114000001` aplicada em produção; 33 testes do cálculo passam; fluxo principal verificado em produção com dados descartáveis (apagados). Não verificado: resultado em 375px real, estados PJ negativo/dividendos/empate, honeypot, `/cadastro?origem=comparativo`. Pendências: deploy no EasyPanel (token), conferir o limite de isenção de R$ 5.000 (bruto x base líquida), polimentos de a11y/UX. A ação pública já foi endurecida (limites, dedupe, logs). Os números foram validados por um contador em 2026-11-14; o `noindex` foi removido e a página está no sitemap. Detalhes no `docs/backlog.md` (item 36).
+
+**2026-12-16:** o formulário passou a pedir só Receita mensal e Despesa mensal (total, sem categorias). O honorário do contador deixou de ser campo e virou premissa fixa de R$ 300 no cálculo da PJ (`contadorPadrao`).

@@ -81,26 +81,6 @@
   font-size: 15px;
   margin-bottom: 6px;
 }
-.cmp-grupo {
-  border: 0;
-  margin: 28px 0 8px;
-  border-top: 2px solid var(--linha);
-  padding: 18px 0 0;
-  min-width: 0;
-}
-.cmp-grupo legend {
-  padding: 0 8px 0 0;
-  font-family: var(--font-display), sans-serif;
-  font-weight: 600;
-  font-size: 17px;
-  color: var(--petroleo);
-}
-.cmp-grupo legend span {
-  font-family: var(--font-body), sans-serif;
-  font-weight: 400;
-  color: var(--cinza-pedra);
-  font-size: 14px;
-}
 .cmp-campo small {
   display: block;
   margin-top: 4px;

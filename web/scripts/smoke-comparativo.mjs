@@ -21,11 +21,11 @@ const ok = (nome, cond, detalhe = "") => {
   console.log(`${cond ? "PASS" : "FAIL"} ${nome}${detalhe ? ` — ${detalhe}` : ""}`);
 };
 
-async function preencher(page, { faturamento, despesas = {}, contador, site }) {
+async function preencher(page, { faturamento, despesas, site }) {
   await page.goto(`${BASE}/comparativo`);
   await page.fill("#faturamento", faturamento);
-  for (const [k, v] of Object.entries(despesas)) await page.fill(`#d-${k}`, v);
-  if (contador !== undefined) await page.fill("#contador", contador);
+  ok("formulário só com receita e despesa", (await page.locator("form input").count()) === 2);
+  if (despesas !== undefined) await page.fill("#despesas", despesas);
   await page.click('button:has-text("Ver comparativo")');
   await page.waitForSelector("#nome");
   n += 1;
@@ -60,7 +60,7 @@ async function cenario(browser, nome, entrada, { esperaResultado = true } = {}) 
 const browser = await chromium.launch();
 try {
   const a = await cenario(browser, "A-8000", { faturamento: "8000" });
-  const b = await cenario(browser, "B-baixo", { faturamento: "1800", despesas: { aluguel: "1500" } });
+  const b = await cenario(browser, "B-baixo", { faturamento: "1800", despesas: "1500" });
   const c = await cenario(browser, "C-alto", { faturamento: "60000" });
   for (const [k, r] of Object.entries({ A: a, B: b, C: c })) {
     console.log(`\n--- ${k} ---\n${r?.titulo}\n${(r?.texto ?? "").replace(/\n+/g, " | ").slice(0, 900)}`);
