@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 import LogoPsiAgente from "@/components/LogoPsiAgente";
 import { capturarLeadComparativo } from "@/lib/actions/comparativo";
+import { compararCenarios } from "@/lib/comparativo/comparar";
 
 const brl = (v) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
@@ -72,7 +73,11 @@ function Barras({ pf, pj }) {
   );
 }
 
-function Resultado({ r, numeroGestor, onRefazer }) {
+function Resultado({ resultado, entrada, numeroGestor, onRefazer }) {
+  // `resultado` (do servidor) é o cenário padrão; o alternativo é recalculado aqui.
+  const [comContribuicoes, setComContribuicoes] = useState(true);
+  const r = comContribuicoes ? resultado : compararCenarios({ ...entrada, comContribuicoes: false });
+  const ressalva = comContribuicoes ? "" : " (simulação sem INSS e sem pró-labore)";
   const titulo =
     r.melhor === "empate"
       ? "Os dois cenários ficaram praticamente iguais"
@@ -83,8 +88,8 @@ function Resultado({ r, numeroGestor, onRefazer }) {
   const melhorSigla = r.melhor === "pj" ? "PJ" : "PF";
   const textoZap =
     r.melhor === "empate"
-      ? `Olá! Fiz o comparativo PF x PJ do PsiAgente (líquido PF ${brl(r.pf.liquido)}, PJ ${brl(r.pj.liquido)}) e gostaria de conversar com um especialista.`
-      : `Olá! Fiz o comparativo PF x PJ do PsiAgente e deu ${melhorSigla} como melhor opção (líquido PF ${brl(r.pf.liquido)}, PJ ${brl(r.pj.liquido)}). Gostaria de conversar com um especialista.`;
+      ? `Olá! Fiz o comparativo PF x PJ do PsiAgente (líquido PF ${brl(r.pf.liquido)}, PJ ${brl(r.pj.liquido)})${ressalva} e gostaria de conversar com um especialista.`
+      : `Olá! Fiz o comparativo PF x PJ do PsiAgente e deu ${melhorSigla} como melhor opção (líquido PF ${brl(r.pf.liquido)}, PJ ${brl(r.pj.liquido)})${ressalva}. Gostaria de conversar com um especialista.`;
 
   return (
     <section aria-labelledby="cmp-res-titulo" className="cmp-passo">
@@ -158,6 +163,22 @@ function Resultado({ r, numeroGestor, onRefazer }) {
         </article>
       </div>
 
+      <label className="cmp-opcao">
+        <input
+          type="checkbox"
+          checked={comContribuicoes}
+          onChange={(e) => setComContribuicoes(e.target.checked)}
+        />
+        <span>Incluir INSS (pessoa física) e pró-labore (pessoa jurídica)</span>
+      </label>
+      {!comContribuicoes && (
+        <p className="cmp-nota">
+          O INSS é obrigatório para quem trabalha por conta própria ou como sócio; este cenário faz
+          mais sentido para quem já contribui pelo teto em outro emprego. Sem pró-labore, a PJ de
+          psicologia é tributada pelo Anexo V do Simples, com alíquota a partir de 15,5%.
+        </p>
+      )}
+
       <Barras pf={r.pf.liquido} pj={r.pj.liquido} />
 
       {r.pj.liquido < 0 && (
@@ -172,12 +193,25 @@ function Resultado({ r, numeroGestor, onRefazer }) {
       <details className="cmp-premissas">
         <summary>Premissas do cálculo</summary>
         <ul>
-          <li>INSS da PF: 20% sobre a receita, limitado ao teto do INSS</li>
-          <li>Pró-labore da PJ: 28% da receita (Anexo III do Simples)</li>
+          {comContribuicoes ? (
+            <>
+              <li>INSS da PF: 20% sobre a receita, limitado ao teto do INSS</li>
+              <li>Pró-labore da PJ: 28% da receita (Anexo III do Simples)</li>
+            </>
+          ) : (
+            <>
+              <li>PF sem contribuição ao INSS</li>
+              <li>PJ sem pró-labore (Anexo V do Simples)</li>
+            </>
+          )}
           <li>Contador da PJ: {brl(r.pj.contador)} por mês</li>
           <li>Distribuição de lucro considerada isenta</li>
           <li>ISS fixo municipal da PF não incluído</li>
-          <li>Aposentadoria: o INSS da PF e o da PJ geram benefícios de valores diferentes</li>
+          <li>
+            {comContribuicoes
+              ? "Aposentadoria: o INSS da PF e o da PJ geram benefícios de valores diferentes"
+              : "Aposentadoria: sem contribuição, estes rendimentos não contam para o INSS"}
+          </li>
         </ul>
       </details>
       <p className="cmp-aviso">Simulação estimada, não substitui orientação contábil.</p>
@@ -209,6 +243,7 @@ export default function Comparativo({ numeroGestor }) {
   const [contato, setContato] = useState({ nome: "", whatsapp: "", email: "", site: "" });
   const [erro, setErro] = useState("");
   const [resultado, setResultado] = useState(null);
+  const [entrada, setEntrada] = useState(null);
   const [pendente, iniciar] = useTransition();
 
   function valoresNumericos() {
@@ -246,6 +281,7 @@ export default function Comparativo({ numeroGestor }) {
         const resp = await capturarLeadComparativo({ ...v, ...contato });
         if (!resp.ok) return setErro(resp.erro);
         if (!resp.resultado) return; // honeypot: não mostra nada
+        setEntrada(v);
         setResultado(resp.resultado);
         setPasso(3);
       } catch {
@@ -374,7 +410,8 @@ export default function Comparativo({ numeroGestor }) {
         )}
 
         {passo === 3 && resultado && <Resultado
-            r={resultado}
+            resultado={resultado}
+            entrada={entrada}
             numeroGestor={numeroGestor}
             onRefazer={() => {
               setErro("");

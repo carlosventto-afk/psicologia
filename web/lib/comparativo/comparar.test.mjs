@@ -76,3 +76,23 @@ test("compararCenarios: empate mantem a diferenca real em economia", () => {
   assert.equal(r.melhor, Math.abs(dif) < 100 ? "empate" : dif > 0 ? "pj" : "pf");
   assert.equal(r.economiaMensal, Math.abs(dif));
 });
+
+test("sem contribuicoes: PF sem INSS e PJ sem pro-labore no Anexo V", () => {
+  const r = compararCenarios({ faturamento: 10000, despesas: 1000, comContribuicoes: false });
+  assert.equal(r.pf.inss, 0);
+  // IRPF sem a deducao do INSS: 9000 * 0,275 - 908,73 = 1566,27
+  assert.equal(r.pf.irpf, 1566.27);
+  assert.equal(r.pf.liquido, 7433.73);
+  assert.equal(r.pj.proLabore, 0);
+  assert.equal(r.pj.inssProLabore, 0);
+  assert.equal(r.pj.irrfProLabore, 0);
+  assert.equal(r.pj.simples, 1550);
+  assert.equal(r.pj.liquido, 7150);
+  assert.equal(r.melhor, "pf");
+  assert.equal(compararCenarios({ faturamento: 10000, despesas: 1000 }).melhor, "pj");
+});
+
+test("sem contribuicoes: Anexo V com parcela a deduzir na faixa 2", () => {
+  // RBT12 240000: (240000 * 0,18 - 4500) / 12 = 3225
+  assert.equal(compararCenarios({ faturamento: 20000, comContribuicoes: false }).pj.simples, 3225);
+});
