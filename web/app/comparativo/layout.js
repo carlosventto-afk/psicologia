@@ -4,7 +4,7 @@ import "./comparativo.css";
 
 const TITULO = "Carnê-Leão ou Simples Nacional? Compare quanto sobra para você";
 const DESCRICAO =
-  "Simulador gratuito para psicólogos: informe seu faturamento e despesas e veja, lado a lado, o líquido como pessoa física (Carnê-Leão) e como pessoa jurídica (Simples Nacional).";
+  "Simulador gratuito para psicólogos: informe sua receita e sua despesa e veja, lado a lado, o líquido como pessoa física (Carnê-Leão) e como pessoa jurídica (Simples Nacional).";
 
 export const metadata = {
   title: TITULO,

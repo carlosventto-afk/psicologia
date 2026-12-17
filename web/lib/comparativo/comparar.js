@@ -4,7 +4,6 @@ import { calcularPessoaJuridica } from "./pessoa-juridica.js";
 
 const arredonda = (v) => Math.round((v + Number.EPSILON) * 100) / 100;
 const numeroValido = (v) => typeof v === "number" && Number.isFinite(v);
-const CATEGORIAS = ["aluguel", "supervisao", "contas", "material", "outros"];
 
 // Diferença menor que max(R$ 50, 1% do faturamento) conta como empate.
 export function classificarMelhor(diferenca, faturamento) {
@@ -13,32 +12,23 @@ export function classificarMelhor(diferenca, faturamento) {
   return diferenca > 0 ? "pj" : "pf";
 }
 
-export function compararCenarios({ faturamento, despesasPorCategoria, contador } = {}) {
+export function compararCenarios({ faturamento, despesas = 0 } = {}) {
   if (!numeroValido(faturamento) || faturamento <= 0) {
-    return { ok: false, erro: "Informe um faturamento mensal maior que zero." };
+    return { ok: false, erro: "Informe uma receita mensal maior que zero." };
   }
-  let despesas = 0;
-  for (const categoria of CATEGORIAS) {
-    const v = despesasPorCategoria?.[categoria] ?? 0;
-    if (!numeroValido(v) || v < 0) {
-      return { ok: false, erro: `Informe um valor válido (zero ou maior) para a despesa "${categoria}".` };
-    }
-    despesas += v;
-  }
-  const honorario = contador ?? PARAMETROS.contadorPadrao;
-  if (!numeroValido(honorario) || honorario < 0) {
-    return { ok: false, erro: "Informe um valor válido (zero ou maior) para o contador." };
+  if (!numeroValido(despesas) || despesas < 0) {
+    return { ok: false, erro: "Informe um valor válido (zero ou maior) para a despesa mensal." };
   }
 
   const pf = calcularPessoaFisica({ faturamento, despesas });
   let pj;
   try {
-    pj = calcularPessoaJuridica({ faturamento, despesas, contador: honorario });
+    pj = calcularPessoaJuridica({ faturamento, despesas, contador: PARAMETROS.contadorPadrao });
   } catch (e) {
     if (e instanceof RangeError) {
       return {
         ok: false,
-        erro: "Faturamento acima do limite do Simples Nacional (R$ 4,8 milhões por ano); o comparativo não se aplica.",
+        erro: "Receita acima do limite do Simples Nacional (R$ 4,8 milhões por ano); o comparativo não se aplica.",
       };
     }
     throw e;

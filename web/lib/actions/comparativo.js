@@ -8,25 +8,15 @@ import { validarContato } from "@/lib/comparativo/contato";
 import { acharDuplicado, limiteDuplicidade } from "@/lib/comparativo/duplicidade";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const ROTULOS = {
-  aluguel: "Aluguel",
-  supervisao: "Supervisão",
-  contas: "Contas",
-  material: "Material",
-  outros: "Outros",
-};
 const MELHOR = { pj: "Simples Nacional (PJ)", pf: "Carnê-Leão (PF)", empate: "Empate" };
 
 const brl = (v) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
 function montarResumo({ faturamento, despesas }, resultado) {
-  const detalhe = Object.entries(ROTULOS)
-    .map(([k, rotulo]) => `${rotulo}: ${brl(despesas[k])}`)
-    .join("; ");
   return [
     "Comparativo PF x PJ",
-    `Faturamento mensal: ${brl(faturamento)}`,
-    `Despesas: ${detalhe}`,
+    `Receita mensal: ${brl(faturamento)}`,
+    `Despesa mensal: ${brl(despesas)}`,
     `Contador: ${brl(resultado.pj.contador)}`,
     `Líquido PF (Carnê-Leão): ${brl(resultado.pf.liquido)}`,
     `Líquido PJ (Simples Nacional): ${brl(resultado.pj.liquido)}`,
@@ -48,17 +38,12 @@ export async function capturarLeadComparativo(entrada = {}) {
 
   const resultado = compararCenarios({
     faturamento: entrada.faturamento,
-    despesasPorCategoria: entrada.despesasPorCategoria,
-    contador: entrada.contador,
+    despesas: entrada.despesas,
   });
   if (!resultado.ok) return resultado;
 
   const { nome, whatsapp, email } = contato.valor;
-  // Valores já validados por compararCenarios (despesas ausentes valem zero).
-  const despesas = Object.fromEntries(
-    Object.keys(ROTULOS).map((k) => [k, entrada.despesasPorCategoria?.[k] ?? 0]),
-  );
-  const resumo = montarResumo({ faturamento: entrada.faturamento, despesas }, resultado);
+  const resumo = montarResumo({ faturamento: entrada.faturamento, despesas: entrada.despesas ?? 0 }, resultado);
 
   // Melhor esforço: falha aqui nunca impede o visitante de ver o resultado.
   let novoLead = true;

@@ -4,14 +4,6 @@ import { useState, useTransition } from "react";
 import LogoPsiAgente from "@/components/LogoPsiAgente";
 import { capturarLeadComparativo } from "@/lib/actions/comparativo";
 
-const CATEGORIAS = [
-  { chave: "aluguel", rotulo: "Aluguel do consultório" },
-  { chave: "supervisao", rotulo: "Supervisão e formação" },
-  { chave: "contas", rotulo: "Contas do consultório", dica: "Luz, internet, telefone" },
-  { chave: "material", rotulo: "Material e software" },
-  { chave: "outros", rotulo: "Outras despesas", dica: "Ex.: anuidade do CRP, marketing" },
-];
-
 const brl = (v) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
 // Aceita "8.000,00", "8000", "8000.50", "R$ 8.000". Vazio vira null.
@@ -169,7 +161,7 @@ function Resultado({ r, numeroGestor, onRefazer }) {
       <Barras pf={r.pf.liquido} pj={r.pj.liquido} />
 
       {r.pj.liquido < 0 && (
-        <p className="cmp-nota">Para faturamentos muito baixos a PJ raramente compensa.</p>
+        <p className="cmp-nota">Para receitas muito baixas a PJ raramente compensa.</p>
       )}
       {r.pj.avisoDividendos && (
         <p className="cmp-nota">
@@ -180,9 +172,9 @@ function Resultado({ r, numeroGestor, onRefazer }) {
       <details className="cmp-premissas">
         <summary>Premissas do cálculo</summary>
         <ul>
-          <li>INSS da PF: 20% sobre o faturamento, limitado ao teto do INSS</li>
-          <li>Pró-labore da PJ: 28% do faturamento (Anexo III do Simples)</li>
-          <li>Contador: {brl(r.pj.contador)}</li>
+          <li>INSS da PF: 20% sobre a receita, limitado ao teto do INSS</li>
+          <li>Pró-labore da PJ: 28% da receita (Anexo III do Simples)</li>
+          <li>Contador da PJ: {brl(r.pj.contador)} por mês</li>
           <li>Distribuição de lucro considerada isenta</li>
           <li>ISS fixo municipal da PF não incluído</li>
           <li>Aposentadoria: o INSS da PF e o da PJ geram benefícios de valores diferentes</li>
@@ -213,14 +205,7 @@ function Resultado({ r, numeroGestor, onRefazer }) {
 export default function Comparativo({ numeroGestor }) {
   const [passo, setPasso] = useState(1);
   const [faturamento, setFaturamento] = useState("");
-  const [despesas, setDespesas] = useState({
-    aluguel: "",
-    supervisao: "",
-    contas: "",
-    material: "",
-    outros: "",
-  });
-  const [contador, setContador] = useState("300");
+  const [despesas, setDespesas] = useState("");
   const [contato, setContato] = useState({ nome: "", whatsapp: "", email: "", site: "" });
   const [erro, setErro] = useState("");
   const [resultado, setResultado] = useState(null);
@@ -229,21 +214,13 @@ export default function Comparativo({ numeroGestor }) {
   function valoresNumericos() {
     const fat = paraNumero(faturamento);
     if (fat === null || Number.isNaN(fat) || fat <= 0) {
-      return { erro: "Informe um faturamento mensal maior que zero." };
+      return { erro: "Informe uma receita mensal maior que zero." };
     }
-    const porCategoria = {};
-    for (const { chave, rotulo } of CATEGORIAS) {
-      const n = paraNumero(despesas[chave]);
-      if (Number.isNaN(n) || (n !== null && n < 0)) {
-        return { erro: `Informe um valor válido em "${rotulo}".` };
-      }
-      porCategoria[chave] = n ?? 0;
+    const desp = paraNumero(despesas);
+    if (Number.isNaN(desp) || (desp !== null && desp < 0)) {
+      return { erro: "Informe um valor válido para a despesa mensal." };
     }
-    const cont = paraNumero(contador);
-    if (Number.isNaN(cont) || (cont !== null && cont < 0)) {
-      return { erro: "Informe um valor válido para o contador." };
-    }
-    return { faturamento: fat, despesasPorCategoria: porCategoria, contador: cont };
+    return { faturamento: fat, despesas: desp ?? 0 };
   }
 
   function avancar(e) {
@@ -277,7 +254,6 @@ export default function Comparativo({ numeroGestor }) {
     });
   }
 
-  const setDespesa = (chave) => (valor) => setDespesas((d) => ({ ...d, [chave]: valor }));
   const setC = (chave) => (e) => setContato((c) => ({ ...c, [chave]: e.target.value }));
 
   return (
@@ -292,39 +268,23 @@ export default function Comparativo({ numeroGestor }) {
           <form className="cmp-passo" onSubmit={avancar} noValidate>
             <h1 className="cmp-h1">Carnê-Leão ou Simples Nacional: qual deixa mais no seu bolso?</h1>
             <p className="cmp-lead">
-              Informe seus números mensais. Em dois passos você vê as duas opções lado a lado.
+              Informe sua receita e sua despesa por mês. Em dois passos você vê as duas opções lado a lado.
             </p>
 
             <CampoValor
               id="faturamento"
-              rotulo="Faturamento mensal"
+              rotulo="Receita mensal"
               valor={faturamento}
               onChange={setFaturamento}
               obrigatorio
             />
 
-            <fieldset className="cmp-grupo">
-              <legend>
-                Despesas do consultório por mês <span>(opcional)</span>
-              </legend>
-              {CATEGORIAS.map(({ chave, rotulo, dica }) => (
-                <CampoValor
-                  key={chave}
-                  id={`d-${chave}`}
-                  rotulo={rotulo}
-                  dica={dica}
-                  valor={despesas[chave]}
-                  onChange={setDespesa(chave)}
-                />
-              ))}
-            </fieldset>
-
             <CampoValor
-              id="contador"
-              rotulo="Honorário do contador (só na PJ)"
-              dica="Padrão de R$ 300. Altere se o seu for diferente."
-              valor={contador}
-              onChange={setContador}
+              id="despesas"
+              rotulo="Despesa mensal"
+              dica="Total das despesas do consultório. Não inclua o contador, que já entra no cálculo da PJ."
+              valor={despesas}
+              onChange={setDespesas}
             />
 
             <p className="cmp-erro" role="alert">
