@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { mensagemErroCobranca } from "@/lib/cobranca";
 
 export async function criarResponsavelFinanceiro(prevState, formData) {
   const supabase = await createClient();
@@ -97,6 +98,20 @@ export async function vincularResponsavelExistente(pacienteId, prevState, formDa
 
   revalidatePath(`/pacientes/${pacienteId}`);
   return { error: null, sucesso: true };
+}
+
+// Guarda quem paga pelo paciente quando ha mais de um responsavel. responsavelId
+// nulo remove a marca.
+export async function definirResponsavelPrincipal(pacienteId, responsavelId) {
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("definir_responsavel_principal", {
+    p_paciente: pacienteId,
+    p_responsavel: responsavelId,
+  });
+  if (error) throw new Error(mensagemErroCobranca(error));
+
+  revalidatePath(`/pacientes/${pacienteId}`);
+  revalidatePath("/cobrancas/nova");
 }
 
 export async function desvincularResponsavel(pacienteId, responsavelId) {

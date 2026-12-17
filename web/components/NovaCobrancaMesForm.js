@@ -9,9 +9,9 @@ import {
   pacientesParaEnviar,
   gruposPorResponsavel,
   pacientePrincipal,
+  documentoDaCobranca,
+  escolherResponsavel,
 } from "@/lib/cobranca";
-
-const ROTULO_TIPO = { nenhum: "Nenhum", recibo: "Recibo", nota_fiscal: "Nota Fiscal" };
 
 const estadoInicial = {};
 
@@ -43,16 +43,11 @@ export default function NovaCobrancaMesForm({
     ),
   );
   const [abertos, setAbertos] = useState([]);
-  const [tipos, setTipos] = useState(() =>
-    Object.fromEntries(
-      pacientes.map((g) => [g.paciente.id, g.tipoDocumentoPadrao]),
-    ),
-  );
-  const [emissoes, setEmissoes] = useState(() =>
-    Object.fromEntries(
-      pacientes.map((g) => [g.paciente.id, g.emissaoPorPadrao ?? "cobranca"]),
-    ),
-  );
+  // So o que o usuario mudou; o resto segue quem paga (ver padraoDe).
+  const [tipos, setTipos] = useState({});
+  const [emissoes, setEmissoes] = useState({});
+  const [tiposGrupo, setTiposGrupo] = useState({});
+  const [emissoesGrupo, setEmissoesGrupo] = useState({});
   const [responsaveisEscolhidos, setResponsaveisEscolhidos] = useState({});
 
   // Apenas pacientes presentes na lista atual (ids antigos de pacientes ja
@@ -71,38 +66,49 @@ export default function NovaCobrancaMesForm({
   );
   const semSessao = marcadosAtuais.filter((id) => !enviar.includes(id));
 
-  // Responsavel efetivo de cada paciente incluido (unico vinculado ou o escolhido).
-  // Pacientes que dividem o mesmo responsavel podem virar uma cobranca so.
+  // Quem paga por cada paciente: o unico vinculado, o escolhido ou o principal.
+  const pagadorDe = (g) => {
+    const { id } = escolherResponsavel(g.responsaveis, responsaveisEscolhidos[g.paciente.id]);
+    return (g.responsaveis ?? []).find((r) => r.id === id) ?? null;
+  };
+  const padraoDe = (g) =>
+    documentoDaCobranca(pagadorDe(g), {
+      tipoDocumento: g.tipoDocumentoPadrao,
+      emissaoPor: g.emissaoPorPadrao ?? "cobranca",
+    });
+  const tipoDe = (g) => tipos[g.paciente.id] ?? padraoDe(g).tipoDocumento;
+  const emissaoDe = (g) => emissoes[g.paciente.id] ?? padraoDe(g).emissaoPor;
+
+  // Pacientes que dividem o mesmo responsavel podem virar uma cobranca so. Quando
+  // quem paga tambem e paciente, esse e o padrao.
   const [juntar, setJuntar] = useState({});
-  const gruposComuns = useMemo(() => {
-    const itens = enviar.map((id) => {
-      const g = pacientes.find((p) => p.paciente.id === id);
-      const resps = g?.responsaveis ?? [];
-      const responsavelId = resps.length === 1 ? resps[0].id : Number(responsaveisEscolhidos[id]) || null;
-      return { pacienteId: id, responsavelId };
-    });
-    return gruposPorResponsavel(itens).map((grupo) => {
-      const membros = grupo.pacienteIds.map((id) => pacientes.find((p) => p.paciente.id === id));
-      const sessoes = membros.flatMap((m) =>
-        m.sessoes
-          .filter((s) => (sessoesMarcadas[m.paciente.id] ?? []).includes(s.id))
-          .map((s) => ({ ...s, paciente: m.paciente.id })),
-      );
-      const principalId = pacientePrincipal(sessoes) ?? membros[0].paciente.id;
-      const nomeResp = membros[0].responsaveis.find((r) => r.id === grupo.responsavelId)?.nome ?? "o mesmo responsável";
-      const tipoDe = (id) => tipos[id] ?? pacientes.find((p) => p.paciente.id === id).tipoDocumentoPadrao;
-      return {
-        ...grupo,
-        nomeResp,
-        nomes: membros.map((m) => m.paciente.nome),
-        principalNome: membros.find((m) => m.paciente.id === principalId).paciente.nome,
-        tipoPrincipal: tipoDe(principalId),
-        tiposDiferentes: new Set(grupo.pacienteIds.map(tipoDe)).size > 1,
-        total: totalSelecionado(sessoes, sessoes.map((s) => s.id)),
-      };
-    });
-  }, [enviar, pacientes, responsaveisEscolhidos, sessoesMarcadas, tipos]);
-  const juntando = gruposComuns.filter((g) => juntar[g.responsavelId] === "sim");
+  const pacientePorId = new Map(pacientes.map((g) => [g.paciente.id, g]));
+  const gruposComuns = gruposPorResponsavel(
+    enviar.map((id) => ({ pacienteId: id, responsavelId: pagadorDe(pacientePorId.get(id))?.id ?? null })),
+  ).map((grupo) => {
+    const membros = grupo.pacienteIds.map((id) => pacientePorId.get(id));
+    const pagador = pagadorDe(membros[0]);
+    const sessoes = membros.flatMap((m) =>
+      m.sessoes
+        .filter((s) => (sessoesMarcadas[m.paciente.id] ?? []).includes(s.id))
+        .map((s) => ({ ...s, paciente: m.paciente.id })),
+    );
+    const principalId = pacientePrincipal(sessoes, pagador.paciente_vinculado) ?? membros[0].paciente.id;
+    const principal = membros.find((m) => m.paciente.id === principalId);
+    const padrao = documentoDaCobranca(pagador, { tipoDocumento: tipoDe(principal), emissaoPor: emissaoDe(principal) });
+    return {
+      ...grupo,
+      nomeResp: pagador.nome,
+      nomes: membros.map((m) => m.paciente.nome),
+      principalNome: principal.paciente.nome,
+      tipo: tiposGrupo[grupo.responsavelId] ?? padrao.tipoDocumento,
+      emissao: emissoesGrupo[grupo.responsavelId] ?? padrao.emissaoPor,
+      juntar: juntar[grupo.responsavelId] ?? (pagador.paciente_vinculado != null ? "sim" : "nao"),
+      total: totalSelecionado(sessoes, sessoes.map((s) => s.id)),
+    };
+  });
+  const juntando = gruposComuns.filter((g) => g.juntar === "sim");
+  const emConjunta = new Set(juntando.flatMap((g) => g.pacienteIds));
   const qtdCobrancas = enviar.length - juntando.reduce((n, g) => n + g.pacienteIds.length - 1, 0);
 
   function alternarPaciente(id) {
@@ -145,6 +151,8 @@ export default function NovaCobrancaMesForm({
           const ids = sessoesMarcadas[id] ?? [];
           const aberto = abertos.includes(id);
           const incluido = enviar.includes(id);
+          const conjunta = emConjunta.has(id);
+          const pagador = pagadorDe(g);
           return (
             <div key={id} className="card px-4 py-3 text-sm">
               <div className="grid gap-3 sm:grid-cols-6 sm:items-center">
@@ -165,14 +173,17 @@ export default function NovaCobrancaMesForm({
                 <p className="font-semibold text-navy">
                   {formatarMoeda(totalSelecionado(g.sessoes, ids))}
                 </p>
+                {/* Na cobranca conjunta o documento e escolhido no quadro do grupo. */}
+                {conjunta && <p className="text-muted">Na cobrança conjunta</p>}
                 <select
                   name={incluido ? `tipo_documento_${id}` : undefined}
-                  value={tipos[id] ?? g.tipoDocumentoPadrao}
+                  value={tipoDe(g)}
                   onChange={(e) =>
                     setTipos((t) => ({ ...t, [id]: e.target.value }))
                   }
                   aria-label={`Documento de ${g.paciente.nome}`}
-                  className="field mt-0"
+                  hidden={conjunta}
+                  className={conjunta ? "hidden" : "field mt-0"}
                 >
                   <option value="nenhum">Nenhum</option>
                   <option value="recibo">Recibo</option>
@@ -187,7 +198,7 @@ export default function NovaCobrancaMesForm({
                 </button>
               </div>
 
-              {(tipos[id] ?? g.tipoDocumentoPadrao) === "nota_fiscal" && (
+              {!conjunta && tipoDe(g) === "nota_fiscal" && (
                 <div className="mt-3">
                   <label
                     htmlFor={`emissao_${id}`}
@@ -198,7 +209,7 @@ export default function NovaCobrancaMesForm({
                   <select
                     id={`emissao_${id}`}
                     name={incluido ? `emissao_por_${id}` : undefined}
-                    value={emissoes[id] ?? g.emissaoPorPadrao ?? "cobranca"}
+                    value={emissaoDe(g)}
                     onChange={(e) =>
                       setEmissoes((t) => ({ ...t, [id]: e.target.value }))
                     }
@@ -221,7 +232,7 @@ export default function NovaCobrancaMesForm({
                   <select
                     id={`resp_${id}`}
                     name={incluido ? `responsavel_financeiro_${id}` : undefined}
-                    value={responsaveisEscolhidos[id] ?? ""}
+                    value={pagador?.id ?? ""}
                     onChange={(e) =>
                       setResponsaveisEscolhidos((t) => ({
                         ...t,
@@ -241,6 +252,12 @@ export default function NovaCobrancaMesForm({
                       </option>
                     ))}
                   </select>
+                  {incluido && pagador && !pagador.principal && (
+                    <label className="mt-2 flex items-center gap-2">
+                      <input type="checkbox" name={`salvar_${id}`} value="sim" className="h-4 w-4" />
+                      Guardar como principal, para não perguntar de novo
+                    </label>
+                  )}
                 </div>
               )}
 
@@ -297,13 +314,13 @@ export default function NovaCobrancaMesForm({
       </div>
 
       {gruposComuns.map((g) => {
-        const valor = juntar[g.responsavelId] ?? "nao";
+        const valor = g.juntar;
         return (
           <fieldset key={g.responsavelId} className="card space-y-2 border-l-4 border-l-yellow-500 px-4 py-3 text-sm">
             <legend className="sr-only">Juntar cobranças de {g.nomeResp}</legend>
             <p className="font-semibold text-navy">
               {g.nomes.join(", ")} têm o mesmo responsável financeiro ({g.nomeResp}). Juntar todas as sessões numa
-              única cobrança, que vai gerar uma só nota?
+              única cobrança?
             </p>
             <div className="flex flex-wrap gap-4">
               <label className="flex items-center gap-2">
@@ -326,11 +343,40 @@ export default function NovaCobrancaMesForm({
               </label>
             </div>
             {valor === "sim" && (
-              <p className="text-xs text-muted">
-                A cobrança fica no nome de {g.principalNome} (sessão mais antiga) e usa o documento dele:{" "}
-                {ROTULO_TIPO[g.tipoPrincipal]}.
-                {g.tiposDiferentes && " Os outros pacientes têm documentos diferentes; o dele prevalece."}
-              </p>
+              <div className="space-y-2">
+                <p className="text-xs text-muted">
+                  A cobrança fica no nome de {g.principalNome}, e o documento, no de quem paga: {g.nomeResp}.
+                </p>
+                <div className="flex flex-wrap gap-4">
+                  <label className="block text-xs font-semibold text-navy">
+                    Documento da cobrança
+                    <select
+                      name={`tipo_grupo_${g.responsavelId}`}
+                      value={g.tipo}
+                      onChange={(e) => setTiposGrupo((t) => ({ ...t, [g.responsavelId]: e.target.value }))}
+                      className="field"
+                    >
+                      <option value="nenhum">Nenhum</option>
+                      <option value="recibo">Recibo</option>
+                      <option value="nota_fiscal">Nota Fiscal</option>
+                    </select>
+                  </label>
+                  {g.tipo === "nota_fiscal" && (
+                    <label className="block text-xs font-semibold text-navy">
+                      Emissão da nota
+                      <select
+                        name={`emissao_grupo_${g.responsavelId}`}
+                        value={g.emissao}
+                        onChange={(e) => setEmissoesGrupo((t) => ({ ...t, [g.responsavelId]: e.target.value }))}
+                        className="field"
+                      >
+                        <option value="cobranca">Uma nota por cobrança</option>
+                        <option value="sessao">Uma nota por sessão</option>
+                      </select>
+                    </label>
+                  )}
+                </div>
+              </div>
             )}
             <input type="hidden" name={`juntar_${g.responsavelId}`} value={valor} />
           </fieldset>
@@ -349,6 +395,9 @@ export default function NovaCobrancaMesForm({
           </Link>
         </p>
       )}
+      {state?.avisos?.map((a) => (
+        <p key={a} className="text-sm text-yellow-700">{a}</p>
+      ))}
       {state?.falhas?.length > 0 && (
         <div className="text-sm text-red-600">
           <p className="font-semibold">Não foi possível criar para:</p>

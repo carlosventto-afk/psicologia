@@ -1,11 +1,10 @@
 import { createClient } from "@/lib/supabase/server";
 import { normalizarIdsLista } from "@/lib/normalizar-ids";
-import { recebimentosComEmissaoPorCobranca } from "@/lib/nota-fiscal";
 import { formatarNomePaciente } from "@/lib/formatar-nome-paciente";
 import { competenciaDoXmlDps } from "@/lib/nfse-documentos";
 
 const SELECT_RECEBIMENTO_SESSAO =
-  "id, valor_aplicado, Recebimento!inner(id, data_recebimento), Sessao!inner(id, data, Paciente!inner(id, nome, apelido, email, cpf, documento)), NotaFiscal(id, status)";
+  "id, valor_aplicado, Recebimento!inner(id, data_recebimento, Cobranca(id)), Sessao!inner(id, data, Paciente!inner(id, nome, apelido, email, cpf, documento)), NotaFiscal(id, status)";
 
 // pagamentoId aqui e o id de RecebimentoSessao (nao mais PagamentoSessao) —
 // nome mantido por estabilidade de contrato com emitirNotaFiscal(pagamentoId, ...).
@@ -19,21 +18,10 @@ export async function listarPagamentosElegiveisParaNotaFiscal() {
 
   if (error) throw new Error(error.message);
 
-  // Rateios de recebimento de cobrança com emissão por cobrança: a nota sai pela
-  // cobrança (automática ou botão da cobrança), nunca um a um aqui. Uma consulta só.
-  const recebimentoIds = [...new Set((data ?? []).map((p) => Number(p.Recebimento.id)))];
-  let porCobranca = new Set();
-  if (recebimentoIds.length > 0) {
-    const { data: cobrancas, error: erroCobrancas } = await supabase
-      .from("Cobranca")
-      .select("recebimento, tipo_documento, emissao_por")
-      .in("recebimento", recebimentoIds);
-    if (erroCobrancas) throw new Error(erroCobrancas.message);
-    porCobranca = recebimentosComEmissaoPorCobranca(cobrancas);
-  }
-
   return normalizarIdsLista(data, ["id"])
-    .filter((p) => !porCobranca.has(Number(p.Recebimento.id)))
+    // Recebimento de cobrança: a nota sai pela cobrança (automática ou botão dela), no
+    // nome de quem paga. Aqui a nota sai no nome do paciente, então só entram os avulsos.
+    .filter((p) => !p.Recebimento.Cobranca?.length)
     .filter((p) => !(p.NotaFiscal ?? []).some((n) => n.status === "pendente" || n.status === "autorizada"))
     .map((p) => ({
       pagamentoId: p.id,

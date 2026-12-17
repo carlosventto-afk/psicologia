@@ -6,7 +6,7 @@ import { montarCobrancaDoRelatorio } from "./relatorio-cobrancas.js";
 // O que a tela de envio em lote e a ação precisam ler de cada Cobranca: o que o
 // relatório lê, mais os contatos e os envios já feitos.
 export const CAMPOS_DO_ENVIO =
-  "id, owner, paciente, valor_total, periodo_referencia, Paciente(nome, email, telefone), ResponsavelFinanceiro:responsavel_financeiro(id, nome, email, telefone, paciente_vinculado), CobrancaSessao(ativa, valor, Sessao(data, horario, paciente, Paciente(nome))), CobrancaEnvio(situacao, created_at, destinatario)";
+  "id, owner, paciente, valor_total, periodo_referencia, Paciente(nome, email, telefone), ResponsavelFinanceiro:responsavel_financeiro(id, nome, email, telefone, paciente_vinculado, Paciente:paciente_vinculado(email, telefone)), CobrancaSessao(ativa, valor, Sessao(data, horario, paciente, Paciente(nome))), CobrancaEnvio(situacao, created_at, destinatario)";
 
 // Linha do banco no formato que as regras de envio esperam.
 export function montarCobrancaParaEnvio(linha, chavePix = null) {
@@ -47,10 +47,11 @@ function pagaOProprio(cobranca) {
 
 const aparar = (v) => String(v ?? "").trim();
 
-// O contato do responsável vale sempre; o do paciente só quando é ele quem paga
+// O contato do responsável vale sempre; na falta, o da ficha de paciente de quem paga
 // (um menor com responsável nunca recebe a cobrança do responsável).
 export function destinatarioDaCobranca(cobranca) {
   let email = aparar(cobranca.ResponsavelFinanceiro?.email);
+  if (!email) email = aparar(cobranca.ResponsavelFinanceiro?.Paciente?.email);
   if (!email && pagaOProprio(cobranca)) email = aparar(cobranca.paciente?.email);
   if (!email) return { email: null, motivo: "sem_email" };
   if (!emailValido(email)) return { email: null, motivo: "email_invalido" };
@@ -58,7 +59,8 @@ export function destinatarioDaCobranca(cobranca) {
 }
 
 export function telefoneDeQuemPaga(cobranca) {
-  const candidatos = [cobranca.ResponsavelFinanceiro?.telefone];
+  const responsavel = cobranca.ResponsavelFinanceiro;
+  const candidatos = [responsavel?.telefone, responsavel?.Paciente?.telefone];
   if (pagaOProprio(cobranca)) candidatos.push(cobranca.paciente?.telefone);
   for (const telefone of candidatos) {
     const numero = normalizarTelefoneWhatsapp(telefone);

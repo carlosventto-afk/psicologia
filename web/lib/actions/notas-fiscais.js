@@ -42,11 +42,13 @@ export async function emitirNotaFiscal(pagamentoId, prevState, formData) {
 
   const { data: recebimentoSessao, error: erroRecebimento } = await supabase
     .from("RecebimentoSessao")
-    .select("id, valor_aplicado, Recebimento!inner(data_recebimento), Sessao!inner(id, data, Paciente!inner(id, nome, email, cpf, documento))")
+    .select("id, valor_aplicado, Recebimento!inner(data_recebimento, Cobranca(id)), Sessao!inner(id, data, Paciente!inner(id, nome, email, cpf, documento))")
     .eq("id", pagamentoId)
     .single();
 
   if (erroRecebimento || !recebimentoSessao) return { error: "Pagamento não encontrado." };
+  const daCobranca = recebimentoSessao.Recebimento.Cobranca?.[0];
+  if (daCobranca) return { error: `Este pagamento é da cobrança #${daCobranca.id}. Emita a nota por ela.` };
   if (recebimentoSessao.Sessao.Paciente.documento !== "nota_fiscal") {
     return { error: "Paciente não está marcado para Nota Fiscal." };
   }

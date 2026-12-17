@@ -26,6 +26,7 @@ import {
   mesFiltroValido,
   intervaloDoMes,
   planoDeCobrancasDoMes,
+  documentoDaCobranca,
   hojeSaoPaulo,
 } from "@/lib/cobranca";
 import { emitirEEntregarCobranca } from "@/lib/nfse-emitir-entregar";
@@ -72,6 +73,21 @@ async function criarUma(supabase, { pacienteId, sessaoIds, tipoDocumento, period
   return { id: Number(data) };
 }
 
+// Guarda como principal a escolha feita para os pacientes marcados com
+// salvar_<pacienteId>. Falha aqui nao desfaz a cobranca: vira aviso.
+async function guardarPrincipais(supabase, formData, itens) {
+  const avisos = [];
+  for (const { pacienteId, nome, responsavelId } of itens) {
+    if (formData.get(`salvar_${pacienteId}`) !== "sim") continue;
+    const { error } = await supabase.rpc("definir_responsavel_principal", {
+      p_paciente: pacienteId,
+      p_responsavel: responsavelId,
+    });
+    if (error) avisos.push(`${nome}: não foi possível guardar o responsável principal.`);
+  }
+  return avisos;
+}
+
 export async function criarCobranca(prevState, formData) {
   const supabase = await createClient();
   const pacienteId = Number(formData.get("paciente"));
@@ -96,8 +112,9 @@ export async function criarCobranca(prevState, formData) {
 // tipo_documento_<id>, sessao_id_<id> (repetido), responsavel_financeiro_<id>
 // (so quando ha mais de um responsavel), emissao_por_<id> (so nota_fiscal); periodo (primeiro dia do mes).
 // juntar_<responsavelId> = "sim": os pacientes marcados que dividem esse responsavel
-// entram numa so cobranca (um recebimento e uma nota). O paciente principal e o da
-// sessao mais antiga; o tipo de documento e a emissao vem dele.
+// entram numa so cobranca (um recebimento e uma nota), com tipo_grupo_<responsavelId>
+// e emissao_grupo_<responsavelId>. O paciente principal e quem paga, se tem sessao
+// nela; senao, o da sessao mais antiga. salvar_<id>: guarda o responsavel escolhido.
 export async function criarCobrancasDoMes(prevState, formData) {
   const supabase = await createClient();
   const periodo = formData.get("periodo");
@@ -130,13 +147,14 @@ export async function criarCobrancasDoMes(prevState, formData) {
   // Responsavel efetivo de cada paciente (so para detectar quem pode ser juntado;
   // quem falhar aqui segue o caminho individual, que reporta o erro).
   const itens = [];
+  const pagadores = new Map();
   for (const entrada of porPaciente.values()) {
     try {
-      const resp = escolherResponsavel(
-        await listarResponsaveisDoPaciente(entrada.pacienteId),
-        entrada.responsavelEscolhido,
-      );
-      if (!resp.error) itens.push({ pacienteId: entrada.pacienteId, responsavelId: resp.id });
+      const lista = await listarResponsaveisDoPaciente(entrada.pacienteId);
+      const resp = escolherResponsavel(lista, entrada.responsavelEscolhido);
+      if (resp.error) continue;
+      itens.push({ pacienteId: entrada.pacienteId, nome: nomeDe(entrada.pacienteId), responsavelId: resp.id });
+      pagadores.set(resp.id, lista.find((r) => r.id === resp.id));
     } catch {
       // segue individual
     }
@@ -148,6 +166,7 @@ export async function criarCobrancasDoMes(prevState, formData) {
 
   let criadas = 0;
   const falhas = [];
+  const comFalha = new Set();
   const registrar = (r, pacienteId, nome) => {
     if (r.error) falhas.push({ pacienteId, nome, error: r.error });
     else criadas += 1;
@@ -157,19 +176,29 @@ export async function criarCobrancasDoMes(prevState, formData) {
   for (const g of grupos) {
     const sessaoIds = [...new Set(g.pacienteIds.flatMap((id) => porPaciente.get(id).sessaoIds))];
     const { data: sessoes } = await supabase.from("Sessao").select("id, data, horario, paciente").in("id", sessaoIds);
-    const principalId = pacientePrincipal(sessoes ?? []) ?? g.pacienteIds[0];
+    const pagador = pagadores.get(g.responsavelId);
+    const principalId = pacientePrincipal(sessoes ?? [], pagador?.paciente_vinculado) ?? g.pacienteIds[0];
+    const doPrincipal = porPaciente.get(principalId);
+    const padrao = documentoDaCobranca(pagador, doPrincipal);
     const r = await criarUma(supabase, {
-      ...porPaciente.get(principalId),
+      ...doPrincipal,
+      tipoDocumento: formData.get(`tipo_grupo_${g.responsavelId}`) ?? padrao.tipoDocumento,
+      emissaoPor: formData.get(`emissao_grupo_${g.responsavelId}`) ?? padrao.emissaoPor,
       sessaoIds,
       responsavelEscolhido: g.responsavelId,
     });
+    if (r.error) g.pacienteIds.forEach((id) => comFalha.add(id));
     registrar(r, principalId, g.pacienteIds.map(nomeDe).join(" + "));
   }
 
   for (const entrada of porPaciente.values()) {
     if (emGrupo.has(entrada.pacienteId)) continue;
-    registrar(await criarUma(supabase, entrada), entrada.pacienteId, nomeDe(entrada.pacienteId));
+    const r = await criarUma(supabase, entrada);
+    if (r.error) comFalha.add(entrada.pacienteId);
+    registrar(r, entrada.pacienteId, nomeDe(entrada.pacienteId));
   }
+
+  const avisos = await guardarPrincipais(supabase, formData, itens.filter((i) => !comFalha.has(i.pacienteId)));
 
   revalidatePath("/cobrancas/nova");
   revalidatePath("/cobrancas");
@@ -177,11 +206,13 @@ export async function criarCobrancasDoMes(prevState, formData) {
   revalidatePath("/financeiro");
   for (const id of pacienteIds) revalidatePath(`/pacientes/${id}`);
 
-  return { criadas, falhas, juntadas: grupos.length };
+  return { criadas, falhas, avisos, juntadas: grupos.length };
 }
 
-// Um clique: uma cobranca por paciente com tudo o que esta pendente na
-// competencia. O formulario so manda o mes; o que cobrar e recalculado aqui.
+// Um clique: tudo o que esta pendente na competencia, pela regra de
+// planoDeCobrancasDoMes. O formulario manda o mes e as escolhas de quem paga
+// (responsavel_<pacienteId>, salvar_<pacienteId>) e do que separar
+// (separar_<responsavelId>); o que cobrar e recalculado aqui.
 export async function gerarCobrancasDaCompetencia(prevState, formData) {
   const mes = mesFiltroValido(formData.get("mes"));
   if (!mes) return { error: "Competência inválida." };
@@ -190,7 +221,14 @@ export async function gerarCobrancasDaCompetencia(prevState, formData) {
 
   let plano;
   try {
-    plano = planoDeCobrancasDoMes(await listarPacientesComPendencias({ inicio, fim }), hojeSaoPaulo());
+    const pendencias = await listarPacientesComPendencias({ inicio, fim });
+    const escolhas = Object.fromEntries(
+      pendencias.map((g) => [g.paciente.id, formData.get(`responsavel_${g.paciente.id}`)]),
+    );
+    const separados = pendencias
+      .flatMap((g) => g.responsaveis.map((r) => r.id))
+      .filter((id) => formData.get(`separar_${id}`) === "sim");
+    plano = planoDeCobrancasDoMes(pendencias, hojeSaoPaulo(), { escolhas, separados });
   } catch {
     return { error: "Não foi possível carregar as sessões pendentes." };
   }
@@ -199,26 +237,32 @@ export async function gerarCobrancasDaCompetencia(prevState, formData) {
   const ids = [];
   const falhas = [];
   // Cada cobranca em sua propria transacao: uma falha nao aborta as outras.
-  for (const g of plano.prontos) {
+  const cobrados = [];
+  for (const c of plano.cobrancas) {
     const r = await criarUma(supabase, {
-      pacienteId: g.paciente.id,
-      sessaoIds: g.sessaoIds,
-      tipoDocumento: g.tipoDocumentoPadrao,
+      pacienteId: c.principalId,
+      sessaoIds: c.sessaoIds,
+      tipoDocumento: c.tipoDocumento,
       periodo: inicio,
-      responsavelEscolhido: null,
-      emissaoPor: g.emissaoPorPadrao,
+      responsavelEscolhido: c.responsavelId,
+      emissaoPor: c.emissaoPor,
     });
-    if (r.error) falhas.push({ pacienteId: g.paciente.id, nome: g.paciente.nome, error: r.error });
-    else ids.push(r.id);
+    if (r.error) {
+      falhas.push({ pacienteId: c.principalId, nome: c.pacientes.map((p) => p.nome).join(" + "), error: r.error });
+      continue;
+    }
+    ids.push(r.id);
+    cobrados.push(...c.pacientes.map((p) => ({ pacienteId: p.id, nome: p.nome, responsavelId: c.responsavelId })));
   }
+  const avisos = await guardarPrincipais(supabase, formData, cobrados);
 
   revalidatePath("/cobrancas/nova");
   revalidatePath("/cobrancas");
   revalidatePath("/agenda");
   revalidatePath("/financeiro");
-  for (const g of plano.prontos) revalidatePath(`/pacientes/${g.paciente.id}`);
+  for (const p of plano.cobrancas.flatMap((c) => c.pacientes)) revalidatePath(`/pacientes/${p.id}`);
 
-  return { criadas: ids.length, ids, falhas };
+  return { criadas: ids.length, ids, falhas, avisos };
 }
 
 // Desfaz o lote que acabou de ser gerado: cancela so as cobrancas informadas. A

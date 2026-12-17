@@ -249,3 +249,19 @@ test("dataHoraBrasilia usa o fuso de Brasília", () => {
   assert.equal(dataHoraBrasilia("2026-12-07T15:05:00Z"), "07/12/2026 12:05");
   assert.equal(dataHoraBrasilia(null), "");
 });
+
+test("quem paga também é paciente: contato vem da ficha dele, inclusive na cobrança conjunta", () => {
+  const conjunta = {
+    paciente: { id: 2, email: "filho@example.com", telefone: "11999990002" },
+    nomes_pacientes: ["Mãe Exemplo", "Filho Exemplo"],
+    ResponsavelFinanceiro: {
+      id: 3, email: null, telefone: null, paciente_vinculado: 1,
+      Paciente: { email: "mae@example.com", telefone: "11999990001" },
+    },
+  };
+  assert.equal(destinatarioDaCobranca(conjunta).email, "mae@example.com");
+  assert.match(telefoneDeQuemPaga(conjunta), /999990001$/);
+  conjunta.ResponsavelFinanceiro.Paciente = { email: null, telefone: null };
+  assert.equal(destinatarioDaCobranca(conjunta).email, null);
+  assert.equal(telefoneDeQuemPaga(conjunta), null);
+});
