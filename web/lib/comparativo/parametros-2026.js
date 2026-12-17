@@ -38,6 +38,17 @@ export const PARAMETROS = {
     { limite: 4800000, aliquota: 0.33, parcela: 648000 },
   ],
 
+  // Simples Nacional, Anexo V: psicologia cai aqui quando a folha (pro-labore) fica
+  // abaixo de 28% da receita (LC 123/2006, art. 18, par. 5o-M).
+  anexoV: [
+    { limite: 180000, aliquota: 0.155, parcela: 0 },
+    { limite: 360000, aliquota: 0.18, parcela: 4500 },
+    { limite: 720000, aliquota: 0.195, parcela: 9900 },
+    { limite: 1800000, aliquota: 0.205, parcela: 17100 },
+    { limite: 3600000, aliquota: 0.23, parcela: 62100 },
+    { limite: 4800000, aliquota: 0.305, parcela: 540000 },
+  ],
+
   // Sublimite de receita bruta anual do Simples Nacional (LC 123/2006, art. 3).
   limiteSimplesAnual: 4800000,
 

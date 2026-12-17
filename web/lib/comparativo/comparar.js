@@ -12,7 +12,7 @@ export function classificarMelhor(diferenca, faturamento) {
   return diferenca > 0 ? "pj" : "pf";
 }
 
-export function compararCenarios({ faturamento, despesas = 0 } = {}) {
+export function compararCenarios({ faturamento, despesas = 0, comContribuicoes = true } = {}) {
   if (!numeroValido(faturamento) || faturamento <= 0) {
     return { ok: false, erro: "Informe uma receita mensal maior que zero." };
   }
@@ -20,10 +20,15 @@ export function compararCenarios({ faturamento, despesas = 0 } = {}) {
     return { ok: false, erro: "Informe um valor válido (zero ou maior) para a despesa mensal." };
   }
 
-  const pf = calcularPessoaFisica({ faturamento, despesas });
+  const pf = calcularPessoaFisica({ faturamento, despesas, comContribuicoes });
   let pj;
   try {
-    pj = calcularPessoaJuridica({ faturamento, despesas, contador: PARAMETROS.contadorPadrao });
+    pj = calcularPessoaJuridica({
+      faturamento,
+      despesas,
+      contador: PARAMETROS.contadorPadrao,
+      comContribuicoes,
+    });
   } catch (e) {
     if (e instanceof RangeError) {
       return {

@@ -22,10 +22,12 @@ export function irpfMensal({ base, rendimentoTributavel }) {
 
 // PF autonoma (Carnê-Leão). INSS sobre o faturamento limitado a [salario minimo, teto];
 // despesas (livro-caixa) reduzem apenas a base do IRPF. Redutor avaliado sobre o faturamento.
-export function calcularPessoaFisica({ faturamento, despesas }) {
+export function calcularPessoaFisica({ faturamento, despesas, comContribuicoes = true }) {
   const { salarioMinimo, tetoInss, aliquotaInssAutonomo } = PARAMETROS;
   const baseInss =
-    faturamento > 0 ? Math.min(Math.max(faturamento, salarioMinimo), tetoInss) : 0;
+    comContribuicoes && faturamento > 0
+      ? Math.min(Math.max(faturamento, salarioMinimo), tetoInss)
+      : 0;
   const inss = arredonda(baseInss * aliquotaInssAutonomo);
   const base = arredonda(Math.max(0, faturamento - despesas - inss));
   const irpf = irpfMensal({ base, rendimentoTributavel: faturamento });
