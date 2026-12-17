@@ -86,28 +86,89 @@ export function agruparPendenciasPorPaciente(sessoes) {
     .sort((a, b) => String(a.paciente.nome).localeCompare(String(b.paciente.nome), "pt-BR"));
 }
 
+// Documento e emissao da cobranca: os do pagador quando ele tambem e paciente;
+// senao, os informados em `padrao`. { tipoDocumento, emissaoPor }.
+export function documentoDaCobranca(pagador, padrao) {
+  if (pagador?.paciente_vinculado == null || pagador.documento === undefined) return padrao;
+  return {
+    tipoDocumento: tipoDocumentoDoPaciente(pagador.documento),
+    emissaoPor: pagador.nota_por_sessao === true ? "sessao" : "cobranca",
+  };
+}
+
+// Documento que vale para um valor recebido: o da cobranca, se veio de uma;
+// recebimento avulso segue o cadastro do paciente.
+export function documentoDoRecebimento({ cobranca, documentoPaciente }) {
+  return cobranca ? tipoDocumentoDoPaciente(cobranca.tipo_documento) : tipoDocumentoDoPaciente(documentoPaciente);
+}
+
+// Uma cobranca do "gerar todas": todas as sessoes pendentes dos grupos, pagas
+// pelo mesmo responsavel.
+function montarCobrancaDoPlano(pagador, grupos) {
+  const sessoes = grupos.flatMap((g) => g.sessoes.map((s) => ({ ...s, paciente: g.paciente.id })));
+  const principalId = pacientePrincipal(sessoes, pagador.paciente_vinculado);
+  const principal = grupos.find((g) => Number(g.paciente.id) === principalId) ?? grupos[0];
+  const sessaoIds = sessoes.map((s) => s.id);
+  return {
+    responsavelId: Number(pagador.id),
+    principalId: Number(principal.paciente.id),
+    pacientes: grupos.map((g) => ({ id: g.paciente.id, nome: g.paciente.nome })),
+    sessaoIds,
+    total: totalSelecionado(sessoes, sessaoIds),
+    ...documentoDaCobranca(pagador, {
+      tipoDocumento: principal.tipoDocumentoPadrao,
+      emissaoPor: principal.emissaoPorPadrao,
+    }),
+  };
+}
+
 // O que o botao "gerar todas" vai criar a partir das pendencias do mes: uma
-// cobranca por paciente, com todas as sessoes pendentes. Fica de fora quem
-// precisa de uma escolha (varios responsaveis) ou nao tem responsavel.
+// cobranca por paciente, com todas as sessoes pendentes. Quando quem paga tambem e
+// paciente, ele e os dependentes vao numa cobranca so, a menos que o responsavel
+// esteja em `separados`. Fica de fora quem nao tem responsavel, ou tem varios sem
+// principal nem escolha. escolhas: { [pacienteId]: responsavelId }.
 // hoje: "YYYY-MM-DD"; sessoes depois disso ainda nao aconteceram.
-export function planoDeCobrancasDoMes(grupos, hoje) {
-  const prontos = [];
+export function planoDeCobrancasDoMes(grupos, hoje, { escolhas = {}, separados = [] } = {}) {
   const deFora = [];
+  const comEscolha = [];
+  const porPagador = new Map();
   for (const g of grupos ?? []) {
-    const qtd = (g.responsaveis ?? []).length;
-    if (qtd === 1) {
-      prontos.push(g);
+    const { id, nome } = g.paciente;
+    const lista = g.responsaveis ?? [];
+    const escolhido = escolherResponsavel(lista, escolhas[id]);
+    if (lista.length > 1) comEscolha.push({ id, nome, responsaveis: lista, responsavelId: escolhido.id ?? null });
+    if (escolhido.error) {
+      deFora.push({
+        id,
+        nome,
+        motivo: lista.length === 0 ? "sem responsável financeiro" : "mais de um responsável financeiro",
+      });
       continue;
     }
-    deFora.push({
-      id: g.paciente.id,
-      nome: g.paciente.nome,
-      motivo: qtd === 0 ? "sem responsável financeiro" : "mais de um responsável financeiro",
-    });
+    const pagador = lista.find((r) => Number(r.id) === escolhido.id);
+    const atual = porPagador.get(escolhido.id) ?? { pagador, grupos: [] };
+    atual.grupos.push(g);
+    porPagador.set(escolhido.id, atual);
   }
-  const sessoes = prontos.flatMap((g) => g.sessoes);
+
+  const fora = new Set(separados.map(Number));
+  const cobrancas = [];
+  const conjuntas = [];
+  for (const [responsavelId, { pagador, grupos: membros }] of porPagador) {
+    const podeJuntar = membros.length > 1 && pagador.paciente_vinculado != null;
+    const separada = fora.has(responsavelId);
+    if (podeJuntar) {
+      conjuntas.push({ responsavelId, pagador: pagador.nome, nomes: membros.map((g) => g.paciente.nome), separada });
+    }
+    if (podeJuntar && !separada) cobrancas.push(montarCobrancaDoPlano(pagador, membros));
+    else cobrancas.push(...membros.map((g) => montarCobrancaDoPlano(pagador, [g])));
+  }
+
+  const sessoes = [...porPagador.values()].flatMap((p) => p.grupos).flatMap((g) => g.sessoes);
   return {
-    prontos,
+    cobrancas,
+    conjuntas,
+    comEscolha,
     deFora,
     qtdSessoes: sessoes.length,
     total: totalSelecionado(sessoes, sessoes.map((s) => s.id)),
@@ -160,15 +221,18 @@ export function textoDeCobranca(cobranca, { chavePix } = {}) {
   ].join("\n");
 }
 
-// Mesma regra do recebimento em lote: um unico responsavel vinculado e usado
-// automaticamente; com varios, o usuario precisa escolher um deles.
+// Um unico responsavel vinculado e usado automaticamente. Com varios vale o
+// escolhido e, sem escolha, o principal guardado no cadastro. Escolha que nao e
+// responsavel do paciente e recusada: nunca cai no principal em silencio.
 export function escolherResponsavel(responsaveis, escolhidoId) {
   const lista = responsaveis ?? [];
   if (lista.length === 0) {
     return { error: "Cadastre um responsável financeiro para este paciente antes de criar a cobrança." };
   }
   if (lista.length === 1) return { id: Number(lista[0].id) };
-  const escolhido = lista.find((r) => Number(r.id) === Number(escolhidoId));
+  const escolhido = escolhidoId
+    ? lista.find((r) => Number(r.id) === Number(escolhidoId))
+    : lista.find((r) => r.principal === true);
   if (!escolhido) return { error: "Selecione o responsável financeiro da cobrança." };
   return { id: Number(escolhido.id) };
 }
@@ -190,9 +254,13 @@ export function gruposPorResponsavel(itens) {
     .map(([responsavelId, pacienteIds]) => ({ responsavelId, pacienteIds }));
 }
 
-// Paciente "principal" de uma cobranca conjunta: o da sessao mais antiga
-// (data e horario; empate pelo menor id da sessao). sessoes: [{ id, data, horario, paciente }].
-export function pacientePrincipal(sessoes) {
+// Paciente "principal" de uma cobranca conjunta: quem paga, se tambem e paciente e
+// tem sessao nela; senao, o da sessao mais antiga (data e horario; empate pelo menor
+// id da sessao). sessoes: [{ id, data, horario, paciente }].
+export function pacientePrincipal(sessoes, pacienteDoPagador = null) {
+  if (pacienteDoPagador != null && (sessoes ?? []).some((s) => Number(s.paciente) === Number(pacienteDoPagador))) {
+    return Number(pacienteDoPagador);
+  }
   const chave = (s) => `${s.data ?? ""}T${s.horario ?? ""}`;
   const ordenadas = [...(sessoes ?? [])].sort((a, b) =>
     chave(a) === chave(b) ? Number(a.id) - Number(b.id) : chave(a) < chave(b) ? -1 : 1

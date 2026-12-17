@@ -28,6 +28,8 @@ import {
   gruposPorResponsavel,
   pacientePrincipal,
   planoDeCobrancasDoMes,
+  documentoDaCobranca,
+  documentoDoRecebimento,
 } from "./cobranca.js";
 
 test("textoBloqueioCobranca remove o prefixo ou devolve null", () => {
@@ -310,7 +312,7 @@ test("planoDeCobrancasDoMes: um por paciente com um responsável, com total e se
     ],
     "2026-12-04",
   );
-  assert.deepEqual(plano.prontos.map((g) => g.paciente.id), [1, 2]);
+  assert.deepEqual(plano.cobrancas.map((c) => c.principalId), [1, 2]);
   assert.deepEqual(plano.deFora, []);
   assert.equal(plano.qtdSessoes, 3);
   assert.equal(plano.total, 280.3);
@@ -327,7 +329,7 @@ test("planoDeCobrancasDoMes: sem responsável ou com vários fica de fora, e nã
     ],
     "2026-12-04",
   );
-  assert.deepEqual(plano.prontos.map((g) => g.paciente.id), [3]);
+  assert.deepEqual(plano.cobrancas.map((c) => c.principalId), [3]);
   assert.deepEqual(plano.deFora, [
     { id: 1, nome: "Ana", motivo: "sem responsável financeiro" },
     { id: 2, nome: "Bia", motivo: "mais de um responsável financeiro" },
@@ -335,6 +337,110 @@ test("planoDeCobrancasDoMes: sem responsável ou com vários fica de fora, e nã
   assert.equal(plano.total, 50);
   assert.equal(plano.qtdSessoes, 1);
   assert.equal(plano.qtdFuturas, 0);
+});
+
+// Mãe (paciente 1) paga por ela e pelo filho (paciente 2); dados fictícios.
+const maePagadora = { id: 10, nome: "Mãe Exemplo", paciente_vinculado: 1, documento: "recibo", nota_por_sessao: false };
+const filhoProprio = { id: 20, nome: "Filho Exemplo", paciente_vinculado: 2, documento: "nota_fiscal", nota_por_sessao: true };
+const familia = ({ principal = true, sessoesDaMae = [{ id: 1, data: "2026-11-10", horario: "10:00", saldo: 200 }] } = {}) => [
+  ...(sessoesDaMae.length
+    ? [{ paciente: { id: 1, nome: "Mãe Exemplo" }, responsaveis: [maePagadora], sessoes: sessoesDaMae, tipoDocumentoPadrao: "recibo", emissaoPorPadrao: "cobranca" }]
+    : []),
+  {
+    paciente: { id: 2, nome: "Filho Exemplo" },
+    responsaveis: [filhoProprio, { ...maePagadora, principal }],
+    sessoes: [{ id: 2, data: "2026-11-03", horario: "09:00", saldo: 150 }],
+    tipoDocumentoPadrao: "nota_fiscal",
+    emissaoPorPadrao: "sessao",
+  },
+];
+
+test("escolherResponsavel: sem escolha usa o principal; escolha inválida não cai nele", () => {
+  const lista = [{ id: 5 }, { id: 6, principal: true }];
+  assert.deepEqual(escolherResponsavel(lista, null), { id: 6 });
+  assert.deepEqual(escolherResponsavel(lista, ""), { id: 6 });
+  assert.deepEqual(escolherResponsavel(lista, "5"), { id: 5 });
+  assert.ok(escolherResponsavel(lista, 99).error);
+});
+
+test("documentoDaCobranca: o do pagador que é paciente; senão, o padrão", () => {
+  const padrao = { tipoDocumento: "nota_fiscal", emissaoPor: "sessao" };
+  assert.deepEqual(documentoDaCobranca(maePagadora, padrao), { tipoDocumento: "recibo", emissaoPor: "cobranca" });
+  assert.deepEqual(documentoDaCobranca({ ...maePagadora, documento: null }, padrao), { tipoDocumento: "nenhum", emissaoPor: "cobranca" });
+  assert.deepEqual(documentoDaCobranca({ id: 3, paciente_vinculado: null }, padrao), padrao);
+  assert.deepEqual(documentoDaCobranca({ id: 3, paciente_vinculado: 9 }, padrao), padrao);
+  assert.deepEqual(documentoDaCobranca(null, padrao), padrao);
+});
+
+test("documentoDoRecebimento: o da cobrança vale sobre o cadastro; avulso segue o cadastro", () => {
+  assert.equal(documentoDoRecebimento({ cobranca: { tipo_documento: "nota_fiscal" }, documentoPaciente: "recibo" }), "nota_fiscal");
+  assert.equal(documentoDoRecebimento({ cobranca: { tipo_documento: "recibo" }, documentoPaciente: null }), "recibo");
+  assert.equal(documentoDoRecebimento({ cobranca: { tipo_documento: "nenhum" }, documentoPaciente: "recibo" }), "nenhum");
+  assert.equal(documentoDoRecebimento({ cobranca: null, documentoPaciente: "recibo" }), "recibo");
+});
+
+test("pacientePrincipal: quem paga, se tem sessão, mesmo sem ser a mais antiga", () => {
+  const sessoes = [{ id: 1, data: "2026-11-03", paciente: 2 }, { id: 2, data: "2026-11-10", paciente: 1 }];
+  assert.equal(pacientePrincipal(sessoes, 1), 1);
+  assert.equal(pacientePrincipal(sessoes, 7), 2);
+  assert.equal(pacientePrincipal(sessoes), 2);
+});
+
+test("planoDeCobrancasDoMes: pagador que é paciente e dependente numa cobrança só, no documento do pagador", () => {
+  const plano = planoDeCobrancasDoMes(familia(), "2026-12-16");
+  assert.equal(plano.cobrancas.length, 1);
+  const [c] = plano.cobrancas;
+  assert.equal(c.responsavelId, 10);
+  assert.equal(c.principalId, 1);
+  assert.deepEqual([...c.sessaoIds].sort(), [1, 2]);
+  assert.equal(c.total, 350);
+  assert.equal(c.tipoDocumento, "recibo");
+  assert.equal(c.emissaoPor, "cobranca");
+  assert.deepEqual(plano.conjuntas, [
+    { responsavelId: 10, pagador: "Mãe Exemplo", nomes: ["Mãe Exemplo", "Filho Exemplo"], separada: false },
+  ]);
+  assert.equal(plano.comEscolha[0].responsavelId, 10);
+});
+
+test("planoDeCobrancasDoMes: separar mantém o pagador e o documento dele", () => {
+  const plano = planoDeCobrancasDoMes(familia(), "2026-12-16", { separados: ["10"] });
+  assert.deepEqual(plano.cobrancas.map((c) => [c.principalId, c.responsavelId, c.tipoDocumento, c.total]), [
+    [1, 10, "recibo", 200],
+    [2, 10, "recibo", 150],
+  ]);
+  assert.equal(plano.total, 350);
+  assert.equal(plano.conjuntas[0].separada, true);
+});
+
+test("planoDeCobrancasDoMes: só o dependente com sessão fica no nome dele, com o documento do pagador", () => {
+  const plano = planoDeCobrancasDoMes(familia({ sessoesDaMae: [] }), "2026-12-16");
+  assert.deepEqual(plano.cobrancas.map((c) => [c.principalId, c.responsavelId, c.tipoDocumento]), [[2, 10, "recibo"]]);
+  assert.deepEqual(plano.conjuntas, []);
+});
+
+test("planoDeCobrancasDoMes: sem principal fica de fora até escolher; a escolha vale sobre o principal", () => {
+  const sem = planoDeCobrancasDoMes(familia({ principal: false }), "2026-12-16");
+  assert.deepEqual(sem.cobrancas.map((c) => c.principalId), [1]);
+  assert.deepEqual(sem.deFora, [{ id: 2, nome: "Filho Exemplo", motivo: "mais de um responsável financeiro" }]);
+  assert.equal(sem.comEscolha[0].responsavelId, null);
+  assert.equal(planoDeCobrancasDoMes(familia({ principal: false }), "2026-12-16", { escolhas: { 2: "10" } }).cobrancas.length, 1);
+  const proprio = planoDeCobrancasDoMes(familia(), "2026-12-16", { escolhas: { 2: "20" } });
+  assert.deepEqual(proprio.cobrancas.map((c) => [c.responsavelId, c.tipoDocumento]), [[10, "recibo"], [20, "nota_fiscal"]]);
+  assert.equal(planoDeCobrancasDoMes(familia(), "2026-12-16", { escolhas: { 2: "99" } }).deFora.length, 1);
+});
+
+test("planoDeCobrancasDoMes: irmãos com responsável que não é paciente continuam separados", () => {
+  const avulso = { id: 30, nome: "Pai Exemplo", paciente_vinculado: null };
+  const irmao = (id) => ({
+    paciente: { id, nome: `Irmão ${id}` },
+    responsaveis: [avulso],
+    sessoes: [{ id, data: "2026-11-03", saldo: 100 }],
+    tipoDocumentoPadrao: "recibo",
+    emissaoPorPadrao: "cobranca",
+  });
+  const plano = planoDeCobrancasDoMes([irmao(3), irmao(4)], "2026-12-16");
+  assert.equal(plano.cobrancas.length, 2);
+  assert.deepEqual(plano.conjuntas, []);
 });
 
 const cobrancaDeExemplo = (extra = {}) => ({
