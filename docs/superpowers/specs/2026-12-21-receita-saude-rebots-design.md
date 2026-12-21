@@ -5,8 +5,9 @@
 Hoje o PsiAgente só gera o arquivo do Carnê-Leão: o profissional baixa o `.txt`, entra no
 e-CAC e importa. O dono quer oferecer a emissão automática do recibo do Receita Saúde,
 contratando a API da Rebots, sem tirar a exportação. O profissional escolhe o modo na
-própria configuração, acompanha quantos recibos emitiu por mês (a Rebots cobra por
-processamento, e o excedente vai para o profissional) e, depois de emitido, o recibo segue
+própria configuração, acompanha quantos recibos emitiu por mês (o profissional paga sempre
+R$ 0,31 por processamento, emissão ou cancelamento; o pacote contratado com a Rebots é do
+dono e não aparece para o profissional) e, depois de emitido, o recibo segue
 sozinho para o paciente por e-mail e WhatsApp, com cópia para o profissional.
 
 ## Objetivos
@@ -16,14 +17,14 @@ sozinho para o paciente por e-mail e WhatsApp, com cópia para o profissional.
 2. Emitir e cancelar recibos pela API da Rebots, acompanhando cada um até o resultado (a
    resposta chega depois, por callback), com o erro à vista quando falhar.
 3. Tela de acompanhamento: recibos por status e consumo por mês (emissões + cancelamentos,
-   franquia de 30, excedente × R$ 0,31).
+   valor do mês = processamentos × R$ 0,31, sem franquia nem desconto).
 4. Depois do callback de sucesso: PDF oficial por e-mail (e WhatsApp, quando permitido) ao
    pagador, mais uma cópia por e-mail ao profissional.
 5. Nunca emitir o mesmo pagamento duas vezes, nem por Rebots e por arquivo ao mesmo tempo.
 
 ## Não-objetivos
 
-- Cobrar o excedente do profissional (Asaas ou outro meio). A primeira versão só mostra o valor.
+- Cobrar do profissional os R$ 0,31 por processamento (Asaas ou outro meio). A primeira versão só mostra o valor.
   Há uma tabela de leitura para o admin conferir o mês.
 - Contratar a Rebots, subir o certificado A1 da PsiAgente ou pedir a liberação da rota de
   emissão: é do dono (ver Pendências).
@@ -144,8 +145,9 @@ dados fictícios.
 - **Descrição:** "Atendimento psicologico" (uma sessão) ou "Atendimentos psicologicos realizados
   em: dd/mm/aaaa, ..." (várias), como o arquivo atual.
 - **Consumo:** conta callbacks de ambiente `producao` por mês de Brasília; mostra emissões,
-  cancelamentos, os que falharam (separados, ver Pendências), franquia (30), excedente e
-  valor estimado. Constantes em um só arquivo (`constantes.js`).
+  cancelamentos, os que falharam (separados, ver Pendências) e o valor (processamentos ×
+  R$ 0,31). Não há franquia: o pacote que o dono assina com a Rebots não aparece para o
+  profissional. O preço unitário fica em um só arquivo (`constantes.js`).
 - **Mapa de erros:** código -> mensagem em português, de quem é a ação (profissional, PsiAgente,
   Rebots) e se reenvia com o mesmo `receipt_id`.
 - **Entrega:** canais pela mesma regra de `canaisDeEntrega` (produção; e-mail se houver; WhatsApp
@@ -189,11 +191,10 @@ dados fictícios.
   termo de autorização com aceite, botão **Ativar**, chave "emitir automaticamente", faixa de
   bloqueio com a ação corretiva quando houver. Ambiente de teste mostra faixa "SANDBOX: sem
   validade fiscal" em toda tela do recurso.
-- **`/receita-saude`** (menu aparece no modo Rebots): cartão do mês (processamentos, franquia,
-  excedente, valor), meses anteriores, pendências (sem CPF, bloqueio, validação local), lista de
-  recibos com status e ações (ver PDF, reenviar ao paciente, reemitir quando reenviável,
+- **`/receita-saude`** (menu aparece no modo Rebots): cartão do mês (processamentos e valor a R$ 0,31 cada),
+  meses anteriores, pendências (sem CPF, bloqueio, validação local), lista de recibos com status e ações (ver PDF, reenviar ao paciente, reemitir quando reenviável,
   cancelar com aviso de que conta como processamento e do prazo de 10 dias).
-- **Admin:** tabela do mês por profissional (processamentos, excedente, valor) e o botão
+- **Admin:** tabela do mês por profissional (processamentos, valor) e o botão
   `liberado`.
 
 - **Visibilidade:** a configuração só aparece em plano com Carnê-Leão; sem `liberado` mostra
@@ -244,8 +245,9 @@ dados fictícios.
 2. **Rebots (por escrito):** (a) 255 é mesmo Psicólogo; (b) a procuração pode ser outorgada ao
    CNPJ da PsiAgente (o manual da Receita só descreve CPF do representante); (c) callback com
    erro conta como processamento; (d) o piso de 10 emissores no plano de até 24 h.
-3. **Dono:** o que o "pacote" do profissional inclui e o preço (define o texto da tela de
-   consumo; o desenho usa 30 inclusos e R$ 0,31 como valores da Rebots).
+3. **Decidido pelo dono (2026-12-21):** o profissional paga sempre R$ 0,31 por processamento
+   (emissão ou cancelamento), sem franquia. O pacote assinado com a Rebots é do dono e não
+   aparece em nenhuma tela do profissional.
 4. **Contador:** a emissão do mês em lote, no dia do pagamento ou depois, atende a regra do
    "recibo na data do pagamento".
 
