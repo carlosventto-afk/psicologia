@@ -17,6 +17,11 @@ export const LIMITE_DESCRICAO = 255;
 // Tentativas de entrega do recibo ao paciente antes de desistir e alertar.
 export const LIMITE_TENTATIVAS_ENTREGA = 3;
 
+// A varredura só reentrega um recibo emitido há pelo menos isto (minutos): a entrega
+// imediata, disparada pelo callback da Rebots, ainda pode estar em curso e a varredura não
+// deve disputar os canais com ela.
+export const MINUTOS_ESPERA_REENTREGA_APOS_EMISSAO = 5;
+
 // Recibo em "processando" há mais que isso (horas) gera alerta: o callback da
 // Rebots reenvia por até 48 h, então 26 h já indica algo errado.
 export const HORAS_PROCESSANDO_PARA_ALERTA = 26;

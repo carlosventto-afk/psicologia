@@ -240,3 +240,20 @@ test("operacoes registra cada escrita com a tabela e quantas linhas afetou", asy
     { tabela: "Item", op: "delete", afetadas: 1 },
   ]);
 });
+
+test("range é inclusivo nas duas pontas, vem depois da ordem e do filtro", async () => {
+  const fake = base();
+  assert.deepEqual(await ids(fake.from("Item").select("id").order("id").range(0, 1)), [1, 2]);
+  assert.deepEqual(await ids(fake.from("Item").select("id").order("id").range(1, 2)), [2, 3]);
+  assert.deepEqual(await ids(fake.from("Item").select("id").order("id").range(3, 9)), [4], "além do fim: só o que existe");
+  assert.deepEqual(await ids(fake.from("Item").select("id").order("id").range(4, 9)), []);
+  assert.deepEqual(await ids(fake.from("Item").select("id").eq("dono", "b").order("id").range(1, 5)), [4]);
+});
+
+test("maxLinhas imita o teto do PostgREST: um select devolve no máximo N linhas, mesmo com range maior", async () => {
+  const fake = criarFakeSupabase({ Item: [1, 2, 3, 4, 5].map((id) => ({ id })) }, { maxLinhas: 2 });
+  assert.deepEqual(await ids(fake.from("Item").select("id").order("id")), [1, 2]);
+  assert.deepEqual(await ids(fake.from("Item").select("id").order("id").range(0, 99)), [1, 2]);
+  assert.deepEqual(await ids(fake.from("Item").select("id").order("id").range(2, 99)), [3, 4]);
+  assert.deepEqual(await ids(fake.from("Item").select("id").order("id").limit(1)), [1]);
+});

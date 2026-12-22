@@ -179,6 +179,7 @@ export function criarCenario({
   ambiente = "sandbox",
   usuarios,
   pacientes,
+  maxLinhas,
 } = {}) {
   const tabelas = {
     ReciboReceitaSaude: recibos,
@@ -190,7 +191,7 @@ export function criarCenario({
     ],
     Paciente: pacientes ?? [{ id: 20, whatsapp_lembrete_opt_in: false }],
   };
-  const supabase = comIndiceParcial(criarFakeSupabase(tabelas, { autoId: { ReciboReceitaSaude: "id" } }));
+  const supabase = comIndiceParcial(criarFakeSupabase(tabelas, { autoId: { ReciboReceitaSaude: "id" }, maxLinhas }));
 
   const periodos = [];
   const listarLinhasDe = (owner) => async (periodo) => {

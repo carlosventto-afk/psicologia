@@ -5,7 +5,8 @@
 // Suporta exatamente o que os módulos de web/lib/receita-saude usam:
 //   from(t).select / insert / update / delete
 //   filtros: eq, is, in, not, lt, lte, gt, gte, or (forma simples "col.op.valor,...")
-//   order, limit, e os terminais maybeSingle() / single() (ou aguardar o builder).
+//   order, limit, range (inclusivo nas duas pontas) e os terminais maybeSingle() / single()
+//   (ou aguardar o builder).
 //   `update/insert/delete(...).select()` devolve as linhas afetadas.
 //
 // Semântica de SQL onde importa: comparação com nulo nunca casa (lt/gt/eq/neq/not),
@@ -17,9 +18,11 @@
 //           violar devolve { error: { code: "23505" } } sem gravar nada do lote.
 //           (Só o insert confere; update não valida unicidade.)
 //   autoId: { Tabela: "id" }  numera a coluna (máximo + 1) quando o insert não a traz.
+//   maxLinhas: N  imita o teto de linhas por resposta do PostgREST (1000 por padrão no
+//           Supabase): um select devolve no máximo N linhas, mesmo com limit/range maiores.
 //
 // Fora do escopo (falha alto em vez de devolver dado errado): relações embutidas no
-// select ("Outra(col)"), alias, upsert, range, rpc.
+// select ("Outra(col)"), alias, upsert, rpc.
 //
 // `fake.tabelas` é o próprio objeto passado (mutável e inspecionável nos testes) e
 // `fake.operacoes` registra cada escrita: { tabela, op, afetadas }.
@@ -158,6 +161,7 @@ class Consulta {
     this.filtros = [];
     this.ordens = [];
     this.limite = null;
+    this.faixa = null;
     this.patch = null;
     this.novas = null;
     this.terminal = null;
@@ -247,6 +251,12 @@ class Consulta {
     return this;
   }
 
+  // Como no PostgREST: posições inclusivas (range(0, 99) = as 100 primeiras linhas).
+  range(de, ate) {
+    this.faixa = [de, ate];
+    return this;
+  }
+
   maybeSingle() {
     this.terminal = "maybeSingle";
     return this;
@@ -295,7 +305,9 @@ class Consulta {
 
     let linhas = tabela.filter((l) => this.casam(l));
     linhas = this.ordenar(linhas);
+    if (this.faixa !== null) linhas = linhas.slice(this.faixa[0], this.faixa[1] + 1);
     if (this.limite !== null) linhas = linhas.slice(0, this.limite);
+    linhas = linhas.slice(0, this.fake.maxLinhas);
     return this.resultado(linhas.map((l) => projetar(l, this.colunas)));
   }
 
@@ -354,11 +366,12 @@ class Consulta {
   }
 }
 
-export function criarFakeSupabase(tabelas, { unicas = {}, autoId = {} } = {}) {
+export function criarFakeSupabase(tabelas, { unicas = {}, autoId = {}, maxLinhas = Infinity } = {}) {
   const fake = {
     tabelas,
     unicas,
     autoId,
+    maxLinhas,
     operacoes: [],
     from(nome) {
       return new Consulta(fake, nome);

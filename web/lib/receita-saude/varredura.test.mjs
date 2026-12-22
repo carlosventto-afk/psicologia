@@ -687,3 +687,149 @@ test("executarVarredura: escreve updated_at em tudo o que altera", async () => {
   assert.notEqual(reciboDe(c, 7).updated_at, antes);
   assert.notEqual(reciboDe(c, 8).updated_at, "2026-12-10T12:00:00.000Z");
 });
+
+// ------------------------------------------------------------------ corrida com a entrega do callback
+
+// Faz o "after() do callback" reivindicar os canais do recibo no instante em que a varredura
+// tenta reivindicar o primeiro (entre a leitura da varredura e o claim dela): o claim da
+// varredura perde, o que dá "pulado" em todos os canais.
+function comEntregaConcorrente(supabase, tabelas) {
+  let feito = false;
+  const instante = "2026-12-21T14:59:59.500Z";
+  return {
+    ...supabase,
+    from(nome) {
+      const consulta = supabase.from(nome);
+      if (nome !== "ReciboReceitaSaude") return consulta;
+      const original = consulta.executar.bind(consulta);
+      consulta.executar = () => {
+        if (!feito && consulta.op === "update" && "enviada_email_em" in consulta.patch) {
+          feito = true;
+          for (const r of tabelas.ReciboReceitaSaude) {
+            r.enviada_email_em = instante;
+            r.copia_profissional_em = instante;
+            r.updated_at = instante;
+          }
+        }
+        return original();
+      };
+      return consulta;
+    },
+  };
+}
+
+test("executarVarredura: tudo 'pulado' porque a entrega do callback reivindicou os canais NÃO encerra o recibo; se ela falhar, a próxima varredura tenta de novo", async () => {
+  const c = criarCenario({
+    ambiente: "producao",
+    recibos: [reciboEmitido({ id: 7, emitido_em: horasAntes(1) })],
+  });
+  const p = preparar(c, { extra: { ambiente: "producao" } });
+
+  const r = await executarVarredura(comEntregaConcorrente(c.supabase, c.tabelas), p.deps);
+
+  assert.equal(r.entregues, 0);
+  assert.equal(p.envios.emails.length, 0, "a varredura não enviou nada: os canais eram da outra entrega");
+  assert.equal(reciboDe(c, 7).tentativas_entrega, 0, "a tentativa não foi consumida nem o recibo encerrado");
+
+  // A entrega do callback falhou e devolveu os canais (como entregarRecibo faz).
+  Object.assign(reciboDe(c, 7), {
+    enviada_email_em: null,
+    copia_profissional_em: null,
+    updated_at: "2026-12-21T15:00:01.000Z",
+    ultimo_erro: FALHA_ENTREGA,
+  });
+  const depois = await p.correr();
+
+  assert.equal(depois.entregues, 1, "ainda há tentativas: o recibo é entregue na varredura seguinte");
+  assert.equal(reciboDe(c, 7).tentativas_entrega, 1);
+  assert.deepEqual(p.envios.emails.map((e) => e.to).sort(), ["pagador@example.com", "profissional@example.com"]);
+});
+
+test("executarVarredura: recibo cujos canais foram reivindicados e entregues pela outra entrega some do lote sozinho, sem consumir tentativa", async () => {
+  const c = criarCenario({
+    ambiente: "producao",
+    // Sem telefone: não sobra canal "pendente" que só a regra de opt-in impediria (esse sim encerraria em silêncio).
+    recibos: [reciboEmitido({ id: 7, emitido_em: horasAntes(1), pagador_telefone: null })],
+  });
+  const p = preparar(c, { extra: { ambiente: "producao" } });
+
+  await executarVarredura(comEntregaConcorrente(c.supabase, c.tabelas), p.deps);
+  const depois = await p.correr();
+
+  assert.equal(depois.entregues, 0, "tudo já enviado: não é mais candidato");
+  assert.equal(p.envios.emails.length, 0);
+  assert.equal(reciboDe(c, 7).tentativas_entrega, 0);
+});
+
+test("executarVarredura: não entrega recibo emitido há menos de 5 minutos (a entrega do callback ainda está em curso)", async () => {
+  const minutosAntes = (min) => new Date(AGORA.getTime() - min * 60 * 1000).toISOString();
+  const c = criarCenario({
+    ambiente: "producao",
+    recibos: [
+      reciboEmitido({ id: 7, recebimento: 11, emitido_em: minutosAntes(2) }),
+      reciboEmitido({ id: 8, recebimento: 12, emitido_em: minutosAntes(6) }),
+      reciboEmitido({ id: 9, recebimento: 13, emitido_em: null }), // sem data: não pode ficar de fora para sempre
+    ],
+  });
+  const p = preparar(c, { extra: { ambiente: "producao" } });
+
+  const r = await p.correr();
+
+  assert.equal(r.entregues, 2);
+  assert.equal(reciboDe(c, 7).tentativas_entrega, 0, "recente: fica para a próxima varredura");
+  assert.equal(reciboDe(c, 7).enviada_email_em, null);
+  assert.equal(reciboDe(c, 8).tentativas_entrega, 1);
+  assert.equal(reciboDe(c, 9).tentativas_entrega, 1);
+
+  // Passados os 5 minutos, o recente entra.
+  const mais = await executarVarredura(c.supabase, { ...p.deps, agora: new Date(AGORA.getTime() + 4 * 60 * 1000) });
+  assert.equal(mais.entregues, 1);
+  assert.equal(reciboDe(c, 7).tentativas_entrega, 1);
+});
+
+test("executarVarredura: exatamente 5 minutos de emitido já entra", async () => {
+  const c = criarCenario({
+    ambiente: "producao",
+    recibos: [reciboEmitido({ id: 7, emitido_em: new Date(AGORA.getTime() - 5 * 60 * 1000).toISOString() })],
+  });
+  const p = preparar(c, { extra: { ambiente: "producao" } });
+  assert.equal((await p.correr()).entregues, 1);
+});
+
+// ------------------------------------------------------------------ emissores em páginas
+
+function variosEmissores(n) {
+  const dono = (i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+  const donos = Array.from({ length: n }, (_, i) => dono(i + 1));
+  return {
+    emissores: donos.map((owner, i) => emissorBase({ owner, issuer_code: `psiagente-teste-${i + 1}` })),
+    recibos: donos.map((owner, i) => reciboBase({ id: i + 1, owner, recebimento: 100 + i, paciente: 20 })),
+    donos,
+  };
+}
+
+test("executarVarredura: lista os emissores em páginas, então o teto de linhas do PostgREST não deixa profissional de fora", async () => {
+  const { emissores, recibos } = variosEmissores(7);
+  const c = criarCenario({ emissores, recibos, maxLinhas: 3 });
+  const p = preparar(c);
+
+  const r = await p.correr();
+
+  assert.equal(r.enviados, 7, "todos os 7 profissionais foram atendidos, com teto de 3 linhas por resposta");
+  assert.equal(p.cliente.chamadas.emitir.length, 7);
+});
+
+test("executarVarredura: paginação dos emissores com página menor que o total e sem teto no servidor", async () => {
+  const { emissores, recibos } = variosEmissores(5);
+  const c = criarCenario({ emissores, recibos });
+  const p = preparar(c, { extra: { tamanhoPagina: 2 } });
+
+  const r = await p.correr();
+
+  assert.equal(r.enviados, 5);
+  assert.deepEqual(
+    p.cliente.chamadas.emitir.map((x) => x.issuerCode).sort(),
+    ["psiagente-teste-1", "psiagente-teste-2", "psiagente-teste-3", "psiagente-teste-4", "psiagente-teste-5"],
+    "nenhum emissor repetido nem omitido entre as páginas",
+  );
+});

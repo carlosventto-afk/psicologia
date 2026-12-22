@@ -18,7 +18,11 @@
 //
 // Imports relativos, para rodar sob `node --test` sem o alias "@/".
 
-import { HORAS_PROCESSANDO_PARA_ALERTA, LIMITE_TENTATIVAS_ENTREGA } from "./constantes.js";
+import {
+  HORAS_PROCESSANDO_PARA_ALERTA,
+  LIMITE_TENTATIVAS_ENTREGA,
+  MINUTOS_ESPERA_REENTREGA_APOS_EMISSAO,
+} from "./constantes.js";
 import { emissorAtivoNoAmbiente } from "./emissor.js";
 import { entregarRecibo } from "./entrega.js";
 import { interpretarStatusMessage } from "./erros.js";
@@ -31,16 +35,20 @@ export const LIMITE_POR_CATEGORIA = 25;
 
 const RECIBOS = "ReciboReceitaSaude";
 const HORA_MS = 60 * 60 * 1000;
+const MINUTO_MS = 60 * 1000;
 // Um recibo só é lido do banco por consulta, em páginas: o filtro final é em JS e não pode deixar
 // os candidatos de fora só porque os primeiros do lote não servem.
 const TAMANHO_PAGINA = 100;
 const MAXIMO_DE_PAGINAS = 50;
+// Emissores: lidos em páginas por `.range` (o PostgREST corta a resposta no teto de linhas do
+// projeto, 1000 por padrão, sem avisar). 100 páginas de TAMANHO_PAGINA cobrem 10 mil profissionais.
+const MAXIMO_DE_PAGINAS_EMISSORES = 100;
 // Prefixo que entregarRecibo grava em `ultimo_erro` (R17: o campo também guarda falha de
 // cancelamento, que não é da entrega).
 const PREFIXO_FALHA_ENTREGA = "Falha na entrega (";
 
 const COLUNAS_ENTREGA =
-  "id, owner, status, ambiente, tentativas_entrega, pagador_email, pagador_telefone, enviada_email_em, enviada_whatsapp_em, copia_profissional_em";
+  "id, owner, status, ambiente, tentativas_entrega, pagador_email, pagador_telefone, enviada_email_em, enviada_whatsapp_em, copia_profissional_em, updated_at";
 const COLUNAS_ALERTA =
   "id, owner, status, ambiente, pagador_nome, valor, data_pagamento, erro_codigo, erro_mensagem, erro_reenviavel, ultimo_erro, tentativas_entrega, alertada_em, updated_at";
 
@@ -91,7 +99,9 @@ export function entregaEsgotada(novaContagem, resultado) {
 // Decide o que fazer depois de entregarRecibo.
 // - Tentou algum canal (enviado/falhou): conta 1 tentativa; esgotada se chegou ao limite e ainda
 //   sobrou canal "falhou".
-// - Todos "pulado" (nada permitido ou pendente): encerra em silêncio (contagem no limite, sem alerta).
+// - Todos "pulado" (nada permitido ou pendente): encerra em silêncio (contagem no limite, sem alerta),
+//   mas só se ninguém mexeu no recibo desde a leitura (ver a gravação em executarVarredura): "pulado"
+//   também é o que sai quando a entrega imediata do callback reivindicou os canais no meio.
 export function decidirPosEntrega(contagemAtual, resultado) {
   const estados = [resultado?.email, resultado?.whatsapp, resultado?.copia];
   const tentou = estados.some((e) => e === "enviado" || e === "falhou");
@@ -213,6 +223,26 @@ async function coletar(consulta, vale, limite, tamanhoPagina) {
   return achadas;
 }
 
+// Todos os emissores em modo Rebots, em páginas por owner (chave única, ordem estável). Avança o
+// deslocamento pelo que cada página realmente trouxe e só para numa página vazia: se o teto de
+// linhas do servidor for menor que a página pedida, nenhuma linha é pulada.
+async function listarEmissoresRebots(admin, tamanhoPagina, log) {
+  const emissores = [];
+  for (let pagina = 0; pagina < MAXIMO_DE_PAGINAS_EMISSORES; pagina += 1) {
+    const { data, error } = await admin
+      .from("ReceitaSaudeEmissor")
+      .select("owner, issuer_code, emissor_ativo_em, emissor_ambiente, bloqueio_codigo")
+      .eq("modo", "rebots")
+      .order("owner", { ascending: true })
+      .range(emissores.length, emissores.length + tamanhoPagina - 1);
+    if (error) throw new Error(error.message);
+    if (!data?.length) return emissores;
+    emissores.push(...data);
+  }
+  log.error(`[receita-saude/varredura] mais de ${emissores.length} emissores: os demais ficam para uma próxima versão.`);
+  return emissores;
+}
+
 // ------------------------------------------------------------------ varredura
 
 /**
@@ -240,14 +270,9 @@ export async function executarVarredura(admin, deps) {
     log.error("[receita-saude/varredura] Rebots sem configuração: criação e envio de recibos pulados.");
   } else {
     try {
-      const { data: emissores, error } = await admin
-        .from("ReceitaSaudeEmissor")
-        .select("owner, issuer_code, emissor_ativo_em, emissor_ambiente, bloqueio_codigo")
-        .eq("modo", "rebots")
-        .order("owner", { ascending: true });
-      if (error) throw new Error(error.message);
+      const emissores = await listarEmissoresRebots(admin, tamanhoPagina, log);
 
-      for (const emissor of (emissores ?? []).filter((e) => emissorAtivoNoAmbiente(e, ambiente))) {
+      for (const emissor of emissores.filter((e) => emissorAtivoNoAmbiente(e, ambiente))) {
         try {
           const feito = await processarProfissional(admin, emissor.owner, {
             cliente,
@@ -271,6 +296,11 @@ export async function executarVarredura(admin, deps) {
   try {
     // Uma consulta por canal, só com o que cada um realmente precisa (sem or/and: o filtro final é
     // deveTentarEntrega). Recibo sem nenhum canal pendente não entra e não ocupa o lote.
+    // Só entram recibos emitidos há pelo menos MINUTOS_ESPERA_REENTREGA_APOS_EMISSAO: a entrega
+    // imediata do callback (after) ainda pode estar reivindicando os canais, e a varredura não
+    // deve disputá-los com ela. Sem emitido_em (não deveria existir) o recibo entra igual, para
+    // nunca ficar de fora para sempre.
+    const emitidoAte = new Date(agora.getTime() - MINUTOS_ESPERA_REENTREGA_APOS_EMISSAO * MINUTO_MS).toISOString();
     const baseEntrega = () =>
       admin
         .from(RECIBOS)
@@ -278,7 +308,8 @@ export async function executarVarredura(admin, deps) {
         .eq("status", "emitido")
         .eq("ambiente", "producao")
         .lt("tentativas_entrega", LIMITE_TENTATIVAS_ENTREGA)
-        .not("pdf_base64", "is", null);
+        .not("pdf_base64", "is", null)
+        .or(`emitido_em.is.null,emitido_em.lte.${emitidoAte}`);
     const consultas = [
       () => baseEntrega().is("enviada_email_em", null).not("pagador_email", "is", null),
       () => baseEntrega().is("enviada_whatsapp_em", null).not("pagador_telefone", "is", null),
@@ -300,12 +331,20 @@ export async function executarVarredura(admin, deps) {
 
         // Otimista: só conta se ninguém mexeu na contagem entre a leitura e agora. O filtro de status
         // evita encerrar em silêncio um recibo que estava só em cancelamento (entrega "pulada").
-        const { error } = await admin
+        let gravacao = admin
           .from(RECIBOS)
           .update({ tentativas_entrega: decisao.novaContagem, updated_at: new Date().toISOString() })
           .eq("id", recibo.id)
           .eq("status", "emitido")
           .eq("tentativas_entrega", recibo.tentativas_entrega ?? 0);
+        // Encerrar em silêncio ("tudo pulado") também exige que o recibo não tenha mudado desde a
+        // leitura: toda reivindicação ou devolução de canal grava updated_at. Se a entrega do
+        // callback reivindicou os canais no meio, o "pulado" é dela, não ausência de trabalho; se ela
+        // falhar e devolver os canais, o recibo continua com as tentativas e a próxima varredura repete.
+        if (decisao.encerradaEmSilencio) {
+          gravacao = recibo.updated_at == null ? gravacao.is("updated_at", null) : gravacao.eq("updated_at", recibo.updated_at);
+        }
+        const { error } = await gravacao;
         if (error) log.error(`[receita-saude/varredura] tentativa não gravada (recibo ${recibo.id}): ${error.message}`);
 
         if (decisao.esgotada) resumo.esgotadas += 1;
