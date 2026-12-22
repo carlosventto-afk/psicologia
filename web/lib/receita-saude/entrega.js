@@ -6,8 +6,8 @@
 // profissional.
 //
 // Estado de cada canal: "enviado" | "falhou" | "pulado" (não havia o que fazer: recibo que não é
-// para entregar, canal sem destino ou já enviado) | "adiado" (o banco não deixou ler o recibo: nada
-// foi reivindicado nem tentado e repetir é seguro). "adiado" nunca vira "pulado", porque quem
+// para entregar, canal sem destino ou já enviado) | "adiado" (o banco não deixou ler o recibo, o
+// profissional ou o paciente: nada foi reivindicado nem tentado e repetir é seguro). "adiado" nunca vira "pulado", porque quem
 // chama pode contar "tudo pulado" como "nada a entregar" e encerrar o recibo (a varredura faz isso).
 //
 // Cada canal é reivindicado (claim) ANTES do envio por um update condicional em
@@ -40,7 +40,8 @@ const ROTULO = { email: "e-mail", whatsapp: "WhatsApp", copia: "cópia ao profis
 const pulados = () => ({ email: "pulado", whatsapp: "pulado", copia: "pulado" });
 const adiados = () => ({ email: "adiado", whatsapp: "adiado", copia: "adiado" });
 
-// Reivindica o canal. "ok" = este chamador é o dono; "perdeu" = outro já reivindicou (ou
+// Reivindica o canal. "ok" = este chamador é o dono (e `instante` é o que ele gravou na coluna: a
+// prova de que a reivindicação é dele, usada ao devolvê-la); "perdeu" = outro já reivindicou (ou
 // enviou), ou o recibo deixou de estar emitido (cancelamento em andamento); "erro" = falha de
 // escrita (fail closed: não envia).
 async function reivindicar(supabase, reciboId, canal) {
@@ -53,17 +54,20 @@ async function reivindicar(supabase, reciboId, canal) {
     .is(COLUNA[canal], null)
     .select("id");
   if (error) return { estado: "erro", erro: error };
-  return { estado: Array.isArray(data) && data.length > 0 ? "ok" : "perdeu" };
+  return Array.isArray(data) && data.length > 0 ? { estado: "ok", instante: agora } : { estado: "perdeu" };
 }
 
-// Devolve a reivindicação após falha de envio, para permitir nova tentativa.
-async function liberar(supabase, reciboId, canal, log) {
+// Devolve a reivindicação após falha de envio, para permitir nova tentativa. Só vale se o canal
+// ainda guarda o instante que ESTE chamador gravou: um processo atrasado (cujo canal já foi
+// devolvido e reivindicado por outro) não pode apagar a reivindicação alheia.
+async function liberar(supabase, reciboId, canal, instante, log) {
   const aviso = `[receita-saude/entrega] recibo ${reciboId}: não liberou a reivindicação de ${canal}`;
   try {
     const { data, error } = await supabase
       .from(RECIBOS)
       .update({ [COLUNA[canal]]: null, updated_at: new Date().toISOString() })
       .eq("id", reciboId)
+      .eq(COLUNA[canal], instante)
       .select("id");
     if (error || !data?.length) log.error(aviso);
   } catch {
@@ -133,7 +137,8 @@ async function atualizarUltimoErro(supabase, reciboId, { entradaCanais, erros, r
  * @param {number} reciboId
  * @param {{ enviarEmail?: Function, enviarDocumento?: Function, log?: Pick<Console, "error"> }} [injetados]
  * @returns {Promise<{ email: "pulado"|"enviado"|"falhou"|"adiado", whatsapp: "pulado"|"enviado"|"falhou"|"adiado",
- *   copia: "pulado"|"enviado"|"falhou"|"adiado" }>} "adiado" nos três: o recibo não pôde ser lido (banco)
+ *   copia: "pulado"|"enviado"|"falhou"|"adiado" }>} "adiado" nos três: o recibo, o profissional ou o
+ *   paciente não puderam ser lidos (banco)
  */
 export async function entregarRecibo(supabase, reciboId, injetados = {}) {
   const enviarEmail = injetados.enviarEmail ?? sendEmail;
@@ -170,8 +175,20 @@ export async function entregarRecibo(supabase, reciboId, injetados = {}) {
       supabase.from("Usuarios").select("nome, email").eq("id_user", recibo.owner).maybeSingle(),
       supabase.from("Paciente").select("whatsapp_lembrete_opt_in").eq("id", recibo.paciente).maybeSingle(),
     ]);
-    for (const r of [usuarioRes, pacienteRes]) {
-      if (r.error) throw new Error(r.error.message);
+    // Falha de leitura (banco): nada foi reivindicado nem tentado, então é "adiado" como a leitura do
+    // recibo: não consome tentativa e a próxima varredura repete. Tratar como "falhou" esgotava as
+    // tentativas em silêncio (sem `ultimo_erro`, o alerta de entrega esgotada não dispara). Só o
+    // código do banco vai para o log.
+    for (const [tabela, r] of [
+      ["Usuarios", usuarioRes],
+      ["Paciente", pacienteRes],
+    ]) {
+      if (r.error) {
+        log.error(
+          `[receita-saude/entrega] recibo ${reciboId}: leitura de ${tabela} falhou (código ${r.error.code ?? "desconhecido"}); entrega adiada`,
+        );
+        return adiados();
+      }
     }
 
     const nomeProfissional = usuarioRes.data?.nome ?? "";
@@ -208,7 +225,7 @@ export async function entregarRecibo(supabase, reciboId, injetados = {}) {
         return "enviado";
       } catch (erro) {
         erros.push(`${ROTULO[canal]}: ${erro?.message ?? erro}`);
-        await liberar(supabase, recibo.id, canal, log);
+        await liberar(supabase, recibo.id, canal, claim.instante, log);
         return "falhou";
       }
     };

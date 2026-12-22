@@ -891,6 +891,49 @@ test("executarVarredura: erro de banco ao ler o recibo na entrega NÃO encerra o
   assert.deepEqual(p.envios.emails.map((e) => e.to).sort(), ["pagador@example.com", "profissional@example.com"]);
 });
 
+test("executarVarredura (R28): erro de banco ao ler o profissional na entrega NÃO consome tentativa nem esgota o recibo em silêncio; a varredura seguinte entrega", async () => {
+  const c = criarCenario({
+    ambiente: "producao",
+    recibos: [reciboEmitido({ id: 7, emitido_em: horasAntes(1), tentativas_entrega: 2 })],
+  });
+  const p = preparar(c, { extra: { ambiente: "producao" } });
+  const linhasDeLog = [];
+  p.deps.entrega = { ...p.deps.entrega, log: { error: (m) => linhasDeLog.push(String(m)) } };
+  const antes = structuredClone(reciboDe(c, 7));
+  let falhou = false;
+  const supabase = {
+    ...c.supabase,
+    from(nome) {
+      const consulta = c.supabase.from(nome);
+      if (nome !== "Usuarios") return consulta;
+      const original = consulta.executar.bind(consulta);
+      consulta.executar = () => {
+        if (!falhou && consulta.terminal === "maybeSingle") {
+          falhou = true;
+          return { data: null, error: { code: "XX000", message: MENSAGEM_DO_BANCO } };
+        }
+        return original();
+      };
+      return consulta;
+    },
+  };
+
+  const r = await executarVarredura(supabase, p.deps);
+
+  assert.equal(r.entregues, 0);
+  assert.equal(r.esgotadas, 0);
+  assert.equal(p.envios.emails.length, 0);
+  assert.deepEqual(reciboDe(c, 7), antes, "nem a tentativa (já era a 3ª) nem ultimo_erro nem updated_at mudaram");
+  assert.equal(p.alertas.enviados.length, 0);
+  assert.ok(linhasDeLog.some((l) => l.includes("[receita-saude/entrega]") && l.includes("XX000")), linhasDeLog.join(" | "));
+  assert.ok(linhasDeLog.every((l) => !l.includes(MENSAGEM_DO_BANCO)));
+
+  const depois = await executarVarredura(supabase, p.deps);
+
+  assert.equal(depois.entregues, 1, "o banco voltou: o recibo é entregue");
+  assert.equal(reciboDe(c, 7).tentativas_entrega, 3);
+});
+
 test("executarVarredura: recibo que sumiu entre a leitura da varredura e a entrega continua 'pulado' e não é recriado nem alterado", async () => {
   const c = criarCenario({
     ambiente: "producao",

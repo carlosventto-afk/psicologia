@@ -465,14 +465,59 @@ test("nunca lança: exceção inesperada vira falha dos três canais", async () 
   });
 });
 
-test("nunca lança: erro na leitura do profissional ou do paciente vira falha, sem enviar nada", async () => {
+test("erro na leitura do profissional ou do paciente vira 'adiado' (não consome tentativa), sem enviar nem reivindicar nada, e registra só o código (R28)", async () => {
+  for (const tabela of ["Usuarios", "Paciente"]) {
+    const cenario = criarCenario();
+    const original = cenario.fake.from.bind(cenario.fake);
+    cenario.fake.from = (nome) =>
+      nome === tabela ? consultaComErro({ code: "XX000", message: "valor-secreto-do-banco" }) : original(nome);
+    const envios = criarEnvios();
+    const log = criarLog();
+    const antes = structuredClone(cenario.recibo());
+
+    assert.deepEqual(await entregar(cenario, envios, { log }), TODOS_ADIADOS, tabela);
+
+    assert.deepEqual(contadores(envios), { emails: 0, documentos: 0, textos: 0 }, tabela);
+    assert.deepEqual(cenario.fake.operacoes, [], tabela);
+    assert.deepEqual(cenario.recibo(), antes, `${tabela}: nem ultimo_erro nem updated_at`);
+    assert.equal(log.linhas.length, 1, tabela);
+    assert.match(log.linhas[0], /^\[receita-saude\/entrega\] recibo 7/);
+    assert.match(log.linhas[0], new RegExp(tabela));
+    assert.match(log.linhas[0], /XX000/);
+    assert.doesNotMatch(log.linhas[0], /valor-secreto-do-banco/, "a mensagem do banco pode trazer valores de colunas");
+  }
+});
+
+// R28/F6: a devolução do canal só vale para quem ainda é o dono da reivindicação (o instante que ele
+// mesmo gravou). Um processo atrasado não pode apagar a reivindicação de outro.
+test("falha de envio de um processo atrasado não libera o canal que outro processo reivindicou depois (F6)", async () => {
   const cenario = criarCenario();
-  const original = cenario.fake.from.bind(cenario.fake);
-  cenario.fake.from = (nome) => (nome === "Usuarios" ? consultaComErro({ message: "banco fora" }) : original(nome));
-  const envios = criarEnvios();
-  assert.deepEqual(await entregar(cenario, envios), { email: "falhou", whatsapp: "falhou", copia: "falhou" });
-  assert.deepEqual(contadores(envios), { emails: 0, documentos: 0, textos: 0 });
-  assert.deepEqual(cenario.fake.operacoes, []);
+  const log = criarLog();
+  const OUTRO_INSTANTE = "2027-01-10T12:30:00.000Z";
+  const envios = criarEnvios({
+    falhaEmail: (m) => m.to === "pagador@example.com",
+    // Enquanto o envio deste processo "demora", outro processo libera e reivindica o canal de novo.
+    antesDoEmail: (m) => {
+      if (m.to === "pagador@example.com") cenario.recibo().enviada_email_em = OUTRO_INSTANTE;
+    },
+  });
+
+  const resultado = await entregar(cenario, envios, { log });
+
+  assert.equal(resultado.email, "falhou");
+  assert.equal(cenario.recibo().enviada_email_em, OUTRO_INSTANTE, "a reivindicação do outro processo continua");
+  assert.ok(log.linhas.some((l) => /não liberou a reivindicação de email/.test(l)), log.linhas.join(" | "));
+});
+
+test("falha de envio de quem ainda é o dono da reivindicação libera o canal normalmente (F6)", async () => {
+  const cenario = criarCenario();
+  const envios = criarEnvios({ falhaEmail: (m) => m.to === "pagador@example.com" });
+  const log = criarLog();
+
+  assert.equal((await entregar(cenario, envios, { log })).email, "falhou");
+
+  assert.equal(cenario.recibo().enviada_email_em, null);
+  assert.ok(!log.linhas.some((l) => /não liberou/.test(l)), log.linhas.join(" | "));
 });
 
 test("o log traz só o id do recibo: nunca PDF, e-mail nem telefone", async () => {
