@@ -538,6 +538,7 @@ test("cancelarRecibo: fora de emitido não faz nada", async () => {
     const r = await cancelarRecibo(c.supabase, cliente, 1, "motivo");
     assert.equal(r.ok, false, status);
     assert.equal(typeof r.mensagem, "string", status);
+    assert.equal(r.falha, undefined, `${status}: recusa da própria PsiAgente não é falha da Rebots`);
     assert.equal(cliente.chamadas.cancelar.length, 0, status);
     assert.equal(recibosDe(c)[0].status, status, status);
   }
@@ -548,8 +549,10 @@ test("cancelarRecibo: fora de emitido não faz nada", async () => {
 for (const tipo of ["temporario", "auth", "validacao", "conflito"]) {
   test(`cancelarRecibo: ${tipo} devolve o recibo a emitido com ultimo_erro e ok:false`, async () => {
     const c = cenario({ recibos: [recibo({ status: "emitido" })] });
-    const r = await cancelarRecibo(c.supabase, clienteFalso({ cancelar: () => falha(tipo, "COD_C", "não deu") }), 1, "motivo");
-    assert.deepEqual(r, { ok: false, mensagem: "não deu" });
+    const recusa = falha(tipo, "COD_C", "não deu");
+    const r = await cancelarRecibo(c.supabase, clienteFalso({ cancelar: () => recusa }), 1, "motivo");
+    // `falha` leva o tipo ao chamador, que escolhe o texto do navegador; `mensagem` é o texto da Rebots.
+    assert.deepEqual(r, { ok: false, mensagem: "não deu", falha: recusa });
     assert.equal(recibosDe(c)[0].status, "emitido");
     assert.equal(recibosDe(c)[0].ultimo_erro, "não deu");
     assert.equal(recibosDe(c)[0].tentativas_cancelamento, 1);
@@ -963,9 +966,10 @@ test("cancelarRecibo: a Rebots recusa e o banco falha ao voltar para emitido: de
     quando: (q) => q.patch.status === "emitido",
   });
 
-  const r = await cancelarRecibo(supabase, clienteFalso({ cancelar: () => falha("temporario", null, "Rebots fora do ar") }), 1, "motivo");
+  const recusa = falha("temporario", null, "Rebots fora do ar");
+  const r = await cancelarRecibo(supabase, clienteFalso({ cancelar: () => recusa }), 1, "motivo");
 
-  assert.deepEqual(r, { ok: false, mensagem: "Rebots fora do ar" }, "o erro original não é escondido");
+  assert.deepEqual(r, { ok: false, mensagem: "Rebots fora do ar", falha: recusa }, "o erro original não é escondido");
   assert.equal(recibosDe(c)[0].status, "cancelando");
   assertLogDeBanco(erros);
   assert.ok(erros.some((l) => /cancelando/.test(l)), erros.join(" | "));

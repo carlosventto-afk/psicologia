@@ -9,8 +9,9 @@
 // não conferem o dono, então toda ação sobre um recibo o lê antes, filtrado por `owner`. Escrita
 // só com o client de serviço (o profissional apenas lê estas tabelas, por RLS). Nenhuma ação lança:
 // falha esperada volta como { error }, sucesso como { mensagem } (formato do useActionState).
-// Nada que a Rebots devolva é repassado cru ao navegador: o cliente já mascara o token e a master
-// key, e aqui só voltam textos em português.
+// Nada que a Rebots devolva é repassado ao navegador, nem o texto nem o código de erro: o cliente
+// mascara o token e a master key, e a falha dela vira um texto fixo em português, escolhido pelo
+// tipo da falha e pela operação (mensagem-falha.js). O detalhe vai só para o log do servidor.
 //
 // Contrato dos formulários (campos lidos de formData):
 //   alterarModo              modo = "exportacao" | "rebots"
@@ -38,6 +39,7 @@ import {
   precisaNovoIssuer,
 } from "@/lib/receita-saude/emissor";
 import { entregarRecibo } from "@/lib/receita-saude/entrega";
+import { mensagemDaFalha } from "@/lib/receita-saude/mensagem-falha";
 import { processarProfissional } from "@/lib/receita-saude/processar";
 
 const EMISSORES = "ReceitaSaudeEmissor";
@@ -166,23 +168,6 @@ async function gravarEmissor(admin, owner, campos) {
     return false;
   }
   return true;
-}
-
-// Texto em português para uma falha do cliente da Rebots, sem token, chave nem corpo cru.
-function mensagemDaFalha(falha) {
-  switch (falha?.tipo) {
-    case "temporario":
-      return "A Rebots não respondeu agora. Tente de novo em alguns minutos.";
-    case "auth":
-      return "A PsiAgente não conseguiu se autenticar na Rebots. Avise o suporte da PsiAgente.";
-    case "proibido":
-      return "A Rebots não autorizou esta operação para a PsiAgente. Avise o suporte da PsiAgente.";
-    default: {
-      const codigo = falha?.codigo ? ` (${falha.codigo})` : "";
-      const detalhe = falha?.mensagem ? `: ${falha.mensagem}` : ".";
-      return `A Rebots recusou o cadastro do emissor${codigo}${detalhe}`;
-    }
-  }
 }
 
 // Tenta enviar já o recibo recém-colocado em fila. Qualquer resultado diferente de "enviado"
@@ -346,7 +331,7 @@ export async function ativarEmissorAcao(_prevState, _formData) {
       console.error(
         `[receita-saude/acao] ativar emissor de ${user.id}: ${resposta.tipo} status ${resposta.status} código ${resposta.codigo ?? "-"}`,
       );
-      return { error: mensagemDaFalha(resposta) };
+      return { error: mensagemDaFalha(resposta, "ativar") };
     }
 
     // Emissor antigo (CPF antigo) ainda ligado na Rebots: desativa. Só existe nesse ambiente se
@@ -409,7 +394,7 @@ export async function desativarEmissorAcao(_prevState, _formData) {
         console.error(
           `[receita-saude/acao] desativar emissor de ${user.id}: ${resposta.tipo} status ${resposta.status} código ${resposta.codigo ?? "-"}`,
         );
-        return { error: mensagemDaFalha(resposta) };
+        return { error: mensagemDaFalha(resposta, "desativar") };
       }
     }
 
@@ -477,7 +462,17 @@ export async function cancelarReciboAcao(reciboId, motivo) {
     }
 
     const resultado = await cancelarRecibo(ctx.admin, rebots.cliente, recibo.id, texto);
-    if (!resultado.ok) return { error: resultado.mensagem };
+    if (!resultado.ok) {
+      // Recusa da Rebots (traz `falha`): texto fixo, o motivo dela fica no aviso do recibo na lista.
+      // As demais recusas têm texto próprio da PsiAgente, em português.
+      if (resultado.falha) {
+        console.error(
+          `[receita-saude/acao] cancelar recibo ${recibo.id}: ${resultado.falha.tipo} status ${resultado.falha.status} código ${resultado.falha.codigo ?? "-"}`,
+        );
+        return { error: mensagemDaFalha(resultado.falha, "cancelar") };
+      }
+      return { error: resultado.mensagem };
+    }
     return { mensagem: "Cancelamento solicitado. O resultado chega em instantes e conta como um processamento." };
   });
 }

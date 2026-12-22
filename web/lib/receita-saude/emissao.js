@@ -296,6 +296,8 @@ export async function enviarRecibo(supabase, cliente, reciboId) {
 
 // Pede à Rebots o cancelamento de um recibo emitido. Em caso de sucesso o recibo fica
 // `cancelando` até o callback; qualquer falha o devolve a `emitido` com `ultimo_erro`.
+// Devolve { ok: true } | { ok: false, mensagem } (recusa da própria PsiAgente: texto próprio,
+// em português) | { ok: false, mensagem, falha } (recusa da Rebots: `falha` é a resposta dela).
 export async function cancelarRecibo(supabase, cliente, reciboId, motivo) {
   // Erro de banco antes de qualquer mudança: nada foi alterado, é só repetir.
   const indisponivel = (contexto, erro) => {
@@ -352,7 +354,9 @@ export async function cancelarRecibo(supabase, cliente, reciboId, motivo) {
     // O erro da Rebots é o que importa para quem pediu; o recibo ficou em `cancelando`.
     registrarErro(`recibo ${reciboId}: cancelamento: voltar para emitido falhou; ficou em cancelando`, erro);
   }
-  return { ok: false, mensagem: resultado.mensagem };
+  // `falha` é a resposta da Rebots: quem pediu escolhe o texto do navegador pelo tipo dela
+  // (mensagem-falha.js). `mensagem` é o texto da Rebots, que já foi para `ultimo_erro` acima.
+  return { ok: false, mensagem: resultado.mensagem, falha: resultado };
 }
 
 // Erro corrigível (com erro_reenviavel) volta para a fila com o mesmo receipt_id. Devolve
