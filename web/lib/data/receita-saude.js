@@ -7,7 +7,7 @@ import { normalizarIdsLista } from "@/lib/normalizar-ids";
 import { calcularPeriodo, hojeISO, somarDias } from "@/lib/periodo-agenda";
 import { listarLinhasParaRecibo } from "@/lib/data/carne-leao";
 import { agruparEmRecibos } from "@/lib/receita-saude/agrupamento";
-import { dataBrasilia, mesBrasilia, resumirConsumo } from "@/lib/receita-saude/consumo";
+import { consumoDosMeses, dataBrasilia, resumirConsumo } from "@/lib/receita-saude/consumo";
 import { cpfComDigitosValidos, montarDescricao, validarRecibo } from "@/lib/receita-saude/validacao";
 
 // Leituras (e a liberação do administrador) do Receita Saúde. Nada daqui devolve segredo: a tabela
@@ -96,38 +96,38 @@ export async function consumoPorMes() {
       .order("id"),
   );
 
-  const meses = new Set([hojeISO().slice(0, 7)]);
-  for (const l of lancamentos) {
-    if (l.ambiente === "producao") meses.add(mesBrasilia(l.ocorrido_em));
-  }
-  return [...meses]
-    .sort()
-    .reverse()
-    .map((mes) => ({ mes, ...resumirConsumo(lancamentos, mes) }));
+  // Só produção entra (consumoDosMeses): o ambiente de teste fica fora da lista e dos totais.
+  return consumoDosMeses(lancamentos, hojeISO().slice(0, 7));
 }
 
-// Pagamentos do profissional que ainda não viraram recibo porque a validação local os recusou, com
-// o motivo (CPF inválido, pagador igual ao emissor, prazo vencido...). Só no modo Rebots, com o
-// emissor já ativado alguma vez (`ativado_em` é o marco de quais pagamentos entram). Os grupos
-// válidos não aparecem: viram recibo sozinhos.
-export async function listarPendencias() {
+// Situação dos pagamentos do profissional que ainda não viraram recibo, só no modo Rebots e com o
+// emissor já ativado alguma vez (`ativado_em` é o marco de quais pagamentos entram):
+//   - pendencias: os que a validação local recusou, com o motivo (CPF inválido, pagador igual ao
+//     emissor, prazo vencido...); não chamam a Rebots e não custam processamento;
+//   - elegiveis: quantos grupos válidos esperam para virar recibo (sozinhos, com a emissão
+//     automática ligada, ou pelo "Emitir todos").
+export async function situacaoDosPagamentos() {
+  const vazio = { pendencias: [], elegiveis: 0 };
   const sessao = await sessaoAtual();
-  if (!sessao) return [];
+  if (!sessao) return vazio;
 
   const emissor = await lerEmissorDaSessao(sessao);
-  if (!emissor || emissor.modo !== "rebots" || !emissor.ativado_em) return [];
+  if (!emissor || emissor.modo !== "rebots" || !emissor.ativado_em) return vazio;
   if (!cpfComDigitosValidos(emissor.cpf_emissor)) {
-    return [
-      {
-        recebimentoId: null,
-        pacienteId: null,
-        pacienteNome: null,
-        pagadorNome: null,
-        valor: null,
-        dataPagamento: null,
-        motivo: "CPF do emissor ausente ou inválido",
-      },
-    ];
+    return {
+      pendencias: [
+        {
+          recebimentoId: null,
+          pacienteId: null,
+          pacienteNome: null,
+          pagadorNome: null,
+          valor: null,
+          dataPagamento: null,
+          motivo: "CPF do emissor ausente ou inválido",
+        },
+      ],
+      elegiveis: 0,
+    };
   }
 
   const desdeData = dataBrasilia(emissor.ativado_em);
@@ -140,12 +140,16 @@ export async function listarPendencias() {
   const nomeDoPaciente = new Map(linhas.map((l) => [`${l.recebimentoId}:${l.pacienteId}`, l.pacienteNome]));
 
   const pendencias = [];
+  let elegiveis = 0;
   for (const grupo of grupos) {
     const validacao = validarRecibo(
       { ...grupo, descricao: montarDescricao(grupo.datasAtendimento) },
       { cpfEmissor: emissor.cpf_emissor, hoje },
     );
-    if (validacao.ok) continue;
+    if (validacao.ok) {
+      elegiveis += 1;
+      continue;
+    }
     pendencias.push({
       recebimentoId: grupo.recebimentoId,
       pacienteId: grupo.pacienteId,
@@ -156,7 +160,12 @@ export async function listarPendencias() {
       motivo: validacao.motivo,
     });
   }
-  return pendencias;
+  return { pendencias, elegiveis };
+}
+
+// Só as pendências (o que a validação local recusou), do situacaoDosPagamentos.
+export async function listarPendencias() {
+  return (await situacaoDosPagamentos()).pendencias;
 }
 
 // Tabela do administrador: um item por profissional, no mês `mes` ("YYYY-MM", mês de Brasília; um

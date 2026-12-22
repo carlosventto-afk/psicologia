@@ -45,6 +45,9 @@ const ITENS_NAV = [
       { href: "/recibos", label: "Recibos", Icone: IconeRecibo, pro: true },
       { href: "/notas-fiscais", label: "Notas Fiscais", Icone: IconeNotaFiscal, pro: true },
       { href: "/carne-leao", label: "Carnê-Leão", Icone: IconeCarneLeao, pro: true },
+      // Menu estático: quem não está no modo Emissão automática é levado pela própria página à
+      // configuração do Receita Saúde.
+      { href: "/receita-saude", label: "Receita Saúde", Icone: IconeRecibo, pro: true },
     ],
   },
   { href: "/consultorios", label: "Consultórios", Icone: IconeConsultorio },

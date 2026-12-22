@@ -43,3 +43,17 @@ export function resumirConsumo(lancamentos, mes) {
     valorCentavos: processamentos * PRECO_PROCESSAMENTO_CENTAVOS,
   };
 }
+
+// Um item por mês de Brasília que tem lançamento de PRODUÇÃO, mais `mesAtual` ("YYYY-MM", mesmo
+// zerado), do mais novo para o mais antigo. Lançamento de sandbox nunca cria um mês na lista nem
+// entra nos totais (resumirConsumo só conta produção): recibo de teste não é cobrado.
+export function consumoDosMeses(lancamentos, mesAtual) {
+  const meses = new Set([mesAtual]);
+  for (const l of lancamentos) {
+    if (l.ambiente === "producao") meses.add(mesBrasilia(l.ocorrido_em));
+  }
+  return [...meses]
+    .sort()
+    .reverse()
+    .map((mes) => ({ mes, ...resumirConsumo(lancamentos, mes) }));
+}
