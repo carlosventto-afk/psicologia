@@ -5,6 +5,7 @@ import { PRECO_PROCESSAMENTO_CENTAVOS, TERMO_VERSAO } from "./constantes.js";
 import { validarRecibo } from "./validacao.js";
 import {
   PRECO_TEXTO,
+  avisoDoArquivoCarneLeao,
   contarNaFila,
   emitirTodosDisponivel,
   estadoDoAcompanhamento,
@@ -87,6 +88,36 @@ test("bloqueio do emissor mostra a mensagem em português e a data, nunca dado c
 });
 
 // ---------------------------------------------------------------- Emitir todos
+
+// ---------------------------------------------------------------- aviso da tela do Carnê-Leão
+
+test("aviso do Carnê-Leão: 'emitidos automaticamente' só com o emissor ativo neste ambiente e sem bloqueio", () => {
+  assert.equal(avisoDoArquivoCarneLeao({ emissor: emissor(), ambienteApi: "producao" }), "automatico");
+  assert.equal(
+    avisoDoArquivoCarneLeao({ emissor: emissor({ emissor_ambiente: "sandbox" }), ambienteApi: "sandbox" }),
+    "automatico",
+  );
+});
+
+test("aviso do Carnê-Leão: modo Rebots mas o emissor não está ativo (nunca ativado, desativado, outro ambiente, bloqueado, sem ambiente da API) é 'inativo'", () => {
+  const inativos = [
+    [emissor({ issuer_code: null, emissor_ativo_em: null, emissor_ambiente: null }), "producao"],
+    [emissor({ emissor_ativo_em: null }), "producao"],
+    [emissor({ emissor_ambiente: "sandbox" }), "producao"],
+    [emissor({ bloqueio_codigo: "31", bloqueio_mensagem: "Faça a procuração no e-CAC." }), "producao"],
+    [emissor(), null],
+    [emissor(), undefined],
+  ];
+  for (const [e, ambienteApi] of inativos) {
+    assert.equal(avisoDoArquivoCarneLeao({ emissor: e, ambienteApi }), "inativo", JSON.stringify({ e, ambienteApi }));
+  }
+});
+
+test("aviso do Carnê-Leão: fora do modo Rebots (exportação, sem emissor, sem entrada) não há aviso", () => {
+  assert.equal(avisoDoArquivoCarneLeao({ emissor: emissor({ modo: "exportacao" }), ambienteApi: "producao" }), null);
+  assert.equal(avisoDoArquivoCarneLeao({ emissor: null, ambienteApi: "producao" }), null);
+  assert.equal(avisoDoArquivoCarneLeao(), null);
+});
 
 test("Emitir todos: só com a chave automática desligada, emissor pronto e algo a emitir", () => {
   assert.deepEqual(emitirTodosDisponivel({ estado: estadoDe(), elegiveis: 2, naFila: 1 }), { visivel: true, aguardando: 3 });

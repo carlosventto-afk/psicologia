@@ -66,6 +66,20 @@ export function estadoDoAcompanhamento({ temCarneLeao, emissor, ambienteApi } = 
 }
 
 /**
+ * Aviso no alto da tela do Carnê-Leão, para quem escolheu a emissão automática (modo Rebots).
+ * "automatico": o emissor está de fato ativo neste ambiente e sem bloqueio, então os recibos saem
+ * sozinhos e o arquivo serve só para conferência. "inativo": o modo foi escolhido mas o emissor não
+ * está ativo (nunca ativado, desativado, ativado em outro ambiente, bloqueado ou API sem ambiente
+ * configurado): dizer que os recibos estão saindo seria falso. null: fora do modo Rebots.
+ * @param {{ emissor?: object|null, ambienteApi?: string|null }} entrada
+ * @returns {"automatico"|"inativo"|null}
+ */
+export function avisoDoArquivoCarneLeao({ emissor, ambienteApi } = {}) {
+  if (emissor?.modo !== "rebots") return null;
+  return emissorAtivoNoAmbiente(emissor, ambienteApi) ? "automatico" : "inativo";
+}
+
+/**
  * "Emitir todos" (R20: não existe "Emitir" por recibo). Só aparece com a chave automática
  * desligada, o emissor pronto neste ambiente e algo a emitir: pagamentos válidos ainda sem recibo
  * ou recibos esperando na fila. Com a chave ligada os recibos nascem sozinhos.
