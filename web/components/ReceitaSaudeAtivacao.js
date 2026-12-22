@@ -1,6 +1,7 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useId } from "react";
+import { comMomento, maisRecente } from "@/lib/receita-saude/resposta-recente";
 import { PRECO_POR_PROCESSAMENTO_TEXTO } from "@/lib/receita-saude/termo";
 
 const estadoInicial = {};
@@ -9,9 +10,13 @@ const estadoInicial = {};
 // "emitir automaticamente". Quem decide se o botão fica habilitado é `estado.podeAtivar`; a ação do
 // servidor refaz a conferência do checklist de qualquer jeito.
 export default function ReceitaSaudeAtivacao({ estado, acoes }) {
-  const [stAtivar, ativar, ativando] = useActionState(acoes.ativar, estadoInicial);
-  const [stDesativar, desativar, desativando] = useActionState(acoes.desativar, estadoInicial);
+  const [stAtivar, ativar, ativando] = useActionState(comMomento(acoes.ativar), estadoInicial);
+  const [stDesativar, desativar, desativando] = useActionState(comMomento(acoes.desativar), estadoInicial);
   const [stChave, alterarChave, salvandoChave] = useActionState(acoes.alterarEmissaoAutomatica, estadoInicial);
+  // Ativar e desativar guardam cada um o seu último resultado; só o da ação mais recente é mostrado
+  // (senão "Emissor ativado." e "Emissor desativado." apareceriam juntos).
+  const resposta = maisRecente(stAtivar, stDesativar);
+  const idMotivo = useId();
 
   const reativar = estado.situacao === "bloqueado";
   const faltam = estado.total - estado.cumpridos;
@@ -35,11 +40,16 @@ export default function ReceitaSaudeAtivacao({ estado, acoes }) {
       <div className="flex flex-wrap items-start gap-3">
         {estado.situacao !== "ativo" && (
           <form action={ativar} className="space-y-1">
-            <button type="submit" disabled={!estado.podeAtivar || ativando} className="btn-primary disabled:opacity-50">
+            <button
+              type="submit"
+              disabled={!estado.podeAtivar || ativando}
+              aria-describedby={estado.podeAtivar ? undefined : idMotivo}
+              className="btn-primary disabled:opacity-50"
+            >
               {ativando ? (reativar ? "Reativando..." : "Ativando...") : reativar ? "Reativar emissor" : "Ativar"}
             </button>
             {!estado.podeAtivar && (
-              <p className="max-w-xs text-xs text-muted">
+              <p id={idMotivo} className="max-w-xs text-xs text-muted">
                 {estado.completo
                   ? "A emissão automática não está configurada neste ambiente."
                   : `Cumpra ${faltam === 1 ? "o item pendente" : `os ${faltam} itens pendentes`} do checklist para ativar.`}
@@ -56,24 +66,14 @@ export default function ReceitaSaudeAtivacao({ estado, acoes }) {
         )}
       </div>
 
-      {stAtivar?.error && (
+      {resposta?.error && (
         <p role="alert" className="text-sm text-red-600">
-          {stAtivar.error}
+          {resposta.error}
         </p>
       )}
-      {stAtivar?.mensagem && (
+      {resposta?.mensagem && (
         <p role="status" className="text-sm text-green-700">
-          {stAtivar.mensagem}
-        </p>
-      )}
-      {stDesativar?.error && (
-        <p role="alert" className="text-sm text-red-600">
-          {stDesativar.error}
-        </p>
-      )}
-      {stDesativar?.mensagem && (
-        <p role="status" className="text-sm text-green-700">
-          {stDesativar.mensagem}
+          {resposta.mensagem}
         </p>
       )}
 
