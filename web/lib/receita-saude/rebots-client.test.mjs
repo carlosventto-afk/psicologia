@@ -366,7 +366,7 @@ test("se outra instância renovou entre a leitura e a reserva, usa o token dela 
   const armazem = {
     ...real,
     async tentarReservarRenovacao(segundos) {
-      await real.gravar("token-da-outra-instancia"); // a outra instância termina bem aqui
+      linha().token = "token-da-outra-instancia"; // a outra instância termina bem aqui
       return real.tentarReservarRenovacao(segundos);
     },
   };
@@ -379,6 +379,56 @@ test("se outra instância renovou entre a leitura e a reserva, usa o token dela 
   assert.equal(servidor.contagemAuthToken(), 0);
   assert.equal(servidor.chamadas.at(-1).headers.Authorization, "Bearer token-da-outra-instancia");
   assert.equal(linha().renovando_ate, null, "a reserva ganha à toa foi solta");
+});
+
+// A reserva venceu durante o /auth/token e outra instância a tomou: o cliente não pode
+// gravar por cima nem soltar a reserva do novo dono.
+function armazemQueTeraAReservaTomada({ tokenDoNovoDono }) {
+  const { armazem: real, linha } = armazemReal("token-antigo");
+  const reservaDoNovoDono = "2999-01-01T00:00:00.000Z";
+  const armazem = {
+    ...real,
+    async gravar(token) {
+      linha().renovando_ate = reservaDoNovoDono; // o outro tomou a reserva vencida
+      if (tokenDoNovoDono) linha().token = tokenDoNovoDono;
+      return real.gravar(token);
+    },
+  };
+  return { armazem, linha, reservaDoNovoDono };
+}
+
+test("reserva tomada por outro durante o /auth/token: usa o token que o novo dono gravou, sem sobrescrevê-lo", async () => {
+  const { armazem, linha, reservaDoNovoDono } = armazemQueTeraAReservaTomada({ tokenDoNovoDono: "token-do-novo-dono" });
+  const servidor = criarServidor(async (c) => {
+    if (c.rota === "/auth/token") return { corpo: { access_token: "token-meu", token_type: "Bearer", client_name: "x" } };
+    if (c.headers.Authorization !== "Bearer token-do-novo-dono") return { status: 401, corpo: { error_code: "AUTH_ERROR_004" } };
+    return { corpo: { message: "ok" } };
+  });
+  const cliente = criarCliente({ armazem, servidor });
+
+  const r = await cliente.emitir(EMISSAO);
+
+  assert.equal(r.ok, true);
+  assert.equal(servidor.em("/receipts").at(-1).headers.Authorization, "Bearer token-do-novo-dono");
+  assert.equal(linha().token, "token-do-novo-dono", "o token do novo dono não foi sobrescrito");
+  assert.equal(linha().renovando_ate, reservaDoNovoDono, "a reserva do novo dono não foi solta");
+});
+
+test("reserva tomada por outro e o token guardado ainda é o recusado: usa o token recém-obtido, sem gravá-lo", async () => {
+  const { armazem, linha, reservaDoNovoDono } = armazemQueTeraAReservaTomada({ tokenDoNovoDono: null });
+  const servidor = criarServidor(async (c) => {
+    if (c.rota === "/auth/token") return { corpo: { access_token: "token-meu", token_type: "Bearer", client_name: "x" } };
+    if (c.headers.Authorization !== "Bearer token-meu") return { status: 401, corpo: { error_code: "AUTH_ERROR_004" } };
+    return { corpo: { message: "ok" } };
+  });
+  const cliente = criarCliente({ armazem, servidor });
+
+  const r = await cliente.emitir(EMISSAO);
+
+  assert.equal(r.ok, true);
+  assert.equal(servidor.em("/receipts").at(-1).headers.Authorization, "Bearer token-meu");
+  assert.equal(linha().token, "token-antigo", "não grava por cima enquanto a reserva é de outro");
+  assert.equal(linha().renovando_ate, reservaDoNovoDono);
 });
 
 test("401 de novo depois de renovar: auth, sem laço", async () => {

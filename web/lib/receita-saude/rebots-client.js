@@ -160,8 +160,15 @@ export function criarClienteRebots({
         estado.autenticacoes += 1;
         const novo = await autenticar();
         if (!novo.ok) return novo;
-        await armazem.gravar(novo.token); // também solta a reserva
-        gravado = true;
+        // Grava e solta a reserva, mas só se ela ainda for nossa. Se venceu e outro a tomou,
+        // o armazém não sobrescreve nada e devolve o token guardado: o novo dono renova (e
+        // revoga o nosso), então o que ele gravou é o que vale. Se ainda não gravou nada
+        // de novo (guardado nulo ou o mesmo já recusado), o nosso é o melhor palpite.
+        const resultado = await armazem.gravar(novo.token);
+        gravado = true; // a reserva já foi tratada (liberarReserva só solta a que é dela)
+        if (resultado?.gravado === false && resultado.token && resultado.token !== tokenUsado) {
+          return { ok: true, token: resultado.token };
+        }
         return novo;
       } finally {
         if (!gravado) await liberarReserva();
