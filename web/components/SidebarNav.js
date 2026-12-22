@@ -58,6 +58,7 @@ const ITENS_NAV = [
       { href: "/configuracoes/conta", label: "Meus Dados", Icone: IconeContaUsuario },
       { href: "/configuracoes/whatsapp", label: "WhatsApp", Icone: IconeWhatsapp, pro: true },
       { href: "/configuracoes/nfse", label: "NFS-e", Icone: IconeNotaFiscal, pro: true },
+      { href: "/configuracoes/receita-saude", label: "Receita Saúde", Icone: IconeRecibo, pro: true },
     ],
   },
 ];
