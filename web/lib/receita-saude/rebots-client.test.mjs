@@ -233,6 +233,44 @@ test("o certificado é reenviado inteiro depois de renovar o token", async () =>
   }
 });
 
+test("resetarSandbox manda DELETE em /sandbox/reset com Bearer e só o identificador", async () => {
+  const servidor = criarRebots({ tokenValido: "token-bom" });
+  const cliente = criarCliente({ armazem: criarArmazemMemoria("token-bom"), servidor });
+
+  const r = await cliente.resetarSandbox();
+
+  assert.equal(r.ok, true);
+  assert.equal(servidor.chamadas.length, 1);
+  const [c] = servidor.chamadas;
+  assert.equal(c.url, `${BASE}/sandbox/reset`);
+  assert.equal(c.metodo, "DELETE");
+  assert.equal(c.headers.Authorization, "Bearer token-bom");
+  assert.deepEqual(c.corpo, { identificador: IDENTIFICADOR });
+});
+
+test("resetarSandbox renova o token no 401 e repete o DELETE (o método não volta a POST)", async () => {
+  const servidor = criarRebots({ tokenValido: null });
+  const cliente = criarCliente({ armazem: criarArmazemMemoria("token-antigo"), servidor });
+
+  const r = await cliente.resetarSandbox();
+
+  assert.equal(r.ok, true);
+  assert.equal(servidor.contagemAuthToken(), 1);
+  const resets = servidor.em("/sandbox/reset");
+  assert.deepEqual(resets.map((c) => c.metodo), ["DELETE", "DELETE"]);
+  assert.equal(servidor.em("/auth/token")[0].metodo, "POST");
+});
+
+test("resetarSandbox recusa a API de produção (ou URL inválida) sem chamar a rede", async () => {
+  for (const baseUrl of ["https://api.rebots.example/receita-saude/v2", "isto-nao-e-url"]) {
+    const servidor = criarRebots({ tokenValido: "token-bom" });
+    const cliente = criarCliente({ armazem: criarArmazemMemoria("token-bom"), servidor, baseUrl });
+    const r = await cliente.resetarSandbox();
+    assert.deepEqual([r.ok, r.tipo, r.status], [false, "validacao", 0]);
+    assert.equal(servidor.chamadas.length, 0);
+  }
+});
+
 test("argumentos que a Rebots recusaria viram validacao local, sem chamar a rede", async () => {
   const servidor = criarRebots({ tokenValido: "token-bom" });
   const cliente = criarCliente({ armazem: criarArmazemMemoria("token-bom"), servidor });
@@ -506,6 +544,7 @@ test("nenhum método lança, nem com erro 500, nem com a rede caída, nem com o 
     () => c.cancelar({ issuerCode: "EMISSOR-TESTE-1", receiptId: 42, reason: "teste" }),
     () => c.registrarCallback({ url: "https://app.example/cb", token: "t" }),
     () => c.enviarCertificado({ pfx: Buffer.from("x"), senha: "s" }),
+    () => c.resetarSandbox(),
   ];
   const cenarios = [
     { servidor: criarServidor(async () => ({ status: 500, corpo: { error_code: "X", error_message: "falha" } })), armazem: criarArmazemMemoria("token-bom") },

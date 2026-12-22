@@ -1,7 +1,8 @@
 // Cliente da API v2.1 da Rebots (Receita Saúde). Só código de servidor.
 //
 // `baseUrl` já termina em /receita-saude/v2. Tudo é POST + JSON (exceto o certificado,
-// multipart) e todo corpo leva `identificador`. Nenhum método lança: todos devolvem
+// multipart, e o reset do sandbox, DELETE) e todo corpo leva `identificador`. Nenhum
+// método lança: todos devolvem
 //   { ok: true, dados }
 //   { ok: false, tipo, status, codigo, mensagem }
 // com `tipo` em validacao | conflito | inexistente | proibido | auth | temporario.
@@ -90,8 +91,8 @@ export function criarClienteRebots({
 }) {
   const base = String(baseUrl).replace(/\/+$/, "");
 
-  // Uma requisição POST. Nunca lança: falha de rede e timeout voltam como `erroDeRede`.
-  async function requisitar(rota, { token, corpoJson, montarFormulario }) {
+  // Uma requisição (POST, salvo `metodo`). Nunca lança: falha de rede e timeout voltam como `erroDeRede`.
+  async function requisitar(rota, { token, corpoJson, montarFormulario, metodo = "POST" }) {
     const headers = {};
     if (token) headers.Authorization = `Bearer ${token}`;
     let body;
@@ -104,7 +105,7 @@ export function criarClienteRebots({
     }
     try {
       const resposta = await fetchImpl(`${base}${rota}`, {
-        method: "POST",
+        method: metodo,
         headers,
         body,
         signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -178,21 +179,21 @@ export function criarClienteRebots({
     return renovar(null, estado);
   }
 
-  async function chamar(rota, { corpoJson, montarFormulario }) {
+  async function chamar(rota, { corpoJson, montarFormulario, metodo }) {
     try {
       const estado = { autenticacoes: 0 };
       const inicial = await tokenAtual(estado);
       if (!inicial.ok) return inicial;
 
       let token = inicial.token;
-      let resposta = await requisitar(rota, { token, corpoJson, montarFormulario });
+      let resposta = await requisitar(rota, { token, corpoJson, montarFormulario, metodo });
       // Renova uma vez e repete uma vez. Um token que ESTA chamada acabou de obter e foi
       // recusado não se renova de novo: seria pedir outro token à toa (e revogar o de outros).
       if (resposta.status === 401 && estado.autenticacoes === 0) {
         const renovado = await renovar(token, estado);
         if (!renovado.ok) return renovado;
         token = renovado.token;
-        resposta = await requisitar(rota, { token, corpoJson, montarFormulario });
+        resposta = await requisitar(rota, { token, corpoJson, montarFormulario, metodo });
       }
       return interpretar(resposta, [masterKey, token]);
     } catch {
@@ -273,6 +274,23 @@ export function criarClienteRebots({
         return formulario;
       };
       return chamar("/client/certificate", { montarFormulario });
+    },
+
+    // DELETE /sandbox/reset: apaga os dados do cliente de teste. Só existe no sandbox; com a
+    // base de produção recusa sem chamar a rede (mesmo critério de ambienteDaApi: "sandbox."
+    // no host). O corpo leva só o `identificador`, como o resto da API (formato do reset ainda
+    // não conferido contra o sandbox real: ver o smoke).
+    async resetarSandbox() {
+      let host = "";
+      try {
+        host = new URL(base).hostname.toLowerCase();
+      } catch {
+        // URL inválida: cai na recusa abaixo.
+      }
+      if (!host.includes("sandbox.")) {
+        return falha("validacao", 0, null, "O reset só existe no sandbox: a API configurada não é a do sandbox.");
+      }
+      return chamar("/sandbox/reset", { metodo: "DELETE", corpoJson: comIdentificador({}) });
     },
   };
 }
