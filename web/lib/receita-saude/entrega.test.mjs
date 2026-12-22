@@ -7,6 +7,7 @@ import { entregarRecibo, entregaDevidaAposCallback } from "./entrega.js";
 const PDF = "UERGLWZpY3RpY2lv";
 const ATUALIZADO_ANTES = "2027-01-10T12:00:00.000Z";
 const TODOS_PULADOS = { email: "pulado", whatsapp: "pulado", copia: "pulado" };
+const TODOS_ADIADOS = { email: "adiado", whatsapp: "adiado", copia: "adiado" };
 const TODOS_ENVIADOS = { email: "enviado", whatsapp: "enviado", copia: "enviado" };
 const ERRO_DE_CANCELAMENTO = "Não foi possível cancelar o recibo. O prazo de cancelamento terminou.";
 
@@ -424,12 +425,30 @@ test("ultimo_erro: nada tentado não limpa nem grava nada", async () => {
   assert.deepEqual(cenario.fake.operacoes, []);
 });
 
-test("nunca lança: erro de banco na leitura do recibo vira tudo pulado", async () => {
+test("nunca lança: erro de banco na leitura do recibo vira 'adiado' (nunca 'pulado'), sem enviar nem reivindicar nada, e registra só o código", async () => {
   const log = criarLog();
-  const supabase = { from: () => consultaComErro({ message: "banco fora" }) };
-  assert.deepEqual(await entregarRecibo(supabase, 7, { ...criarEnvios(), log }), TODOS_PULADOS);
+  const envios = criarEnvios();
+  const supabase = { from: () => consultaComErro({ code: "XX000", message: "valor-secreto-do-banco" }) };
+
+  assert.deepEqual(await entregarRecibo(supabase, 7, { ...envios, log }), TODOS_ADIADOS);
+
+  assert.deepEqual(contadores(envios), { emails: 0, documentos: 0, textos: 0 });
   assert.equal(log.linhas.length, 1);
-  assert.match(log.linhas[0], /recibo 7/);
+  assert.match(log.linhas[0], /^\[receita-saude\/entrega\] recibo 7/);
+  assert.match(log.linhas[0], /XX000/);
+  assert.doesNotMatch(log.linhas[0], /valor-secreto-do-banco/, "a mensagem do banco pode trazer valores de colunas");
+});
+
+test("erro de banco na leitura do recibo não mexe em nada (nem updated_at): é seguro repetir", async () => {
+  const cenario = criarCenario();
+  const original = cenario.fake.from.bind(cenario.fake);
+  cenario.fake.from = (nome) => (nome === "ReciboReceitaSaude" ? consultaComErro({ code: "XX000", message: "banco fora" }) : original(nome));
+  const antes = structuredClone(cenario.recibo());
+
+  assert.deepEqual(await entregar(cenario), TODOS_ADIADOS);
+
+  assert.deepEqual(cenario.recibo(), antes);
+  assert.deepEqual(cenario.fake.operacoes, []);
 });
 
 test("nunca lança: exceção inesperada vira falha dos três canais", async () => {

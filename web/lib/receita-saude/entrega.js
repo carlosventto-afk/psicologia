@@ -5,6 +5,11 @@
 // Só entrega recibo emitido, em produção e com PDF; sandbox nunca chega a paciente nem a
 // profissional.
 //
+// Estado de cada canal: "enviado" | "falhou" | "pulado" (não havia o que fazer: recibo que não é
+// para entregar, canal sem destino ou já enviado) | "adiado" (o banco não deixou ler o recibo: nada
+// foi reivindicado nem tentado e repetir é seguro). "adiado" nunca vira "pulado", porque quem
+// chama pode contar "tudo pulado" como "nada a entregar" e encerrar o recibo (a varredura faz isso).
+//
 // Cada canal é reivindicado (claim) ANTES do envio por um update condicional em
 // <coluna>_em IS NULL e devolvido se o envio falhar: no máximo um envio por canal, mesmo com
 // chamadas concorrentes (callback da Rebots, reprocessador). Mesmo padrão de web/lib/nfse-entrega.js.
@@ -33,6 +38,7 @@ const COLUNA = { email: "enviada_email_em", whatsapp: "enviada_whatsapp_em", cop
 const ROTULO = { email: "e-mail", whatsapp: "WhatsApp", copia: "cópia ao profissional" };
 
 const pulados = () => ({ email: "pulado", whatsapp: "pulado", copia: "pulado" });
+const adiados = () => ({ email: "adiado", whatsapp: "adiado", copia: "adiado" });
 
 // Reivindica o canal. "ok" = este chamador é o dono; "perdeu" = outro já reivindicou (ou
 // enviou), ou o recibo deixou de estar emitido (cancelamento em andamento); "erro" = falha de
@@ -126,8 +132,8 @@ async function atualizarUltimoErro(supabase, reciboId, { entradaCanais, erros, r
  * @param {object} supabase cliente com chave de serviço
  * @param {number} reciboId
  * @param {{ enviarEmail?: Function, enviarDocumento?: Function, log?: Pick<Console, "error"> }} [injetados]
- * @returns {Promise<{ email: "pulado"|"enviado"|"falhou", whatsapp: "pulado"|"enviado"|"falhou",
- *   copia: "pulado"|"enviado"|"falhou" }>}
+ * @returns {Promise<{ email: "pulado"|"enviado"|"falhou"|"adiado", whatsapp: "pulado"|"enviado"|"falhou"|"adiado",
+ *   copia: "pulado"|"enviado"|"falhou"|"adiado" }>} "adiado" nos três: o recibo não pôde ser lido (banco)
  */
 export async function entregarRecibo(supabase, reciboId, injetados = {}) {
   const enviarEmail = injetados.enviarEmail ?? sendEmail;
@@ -143,8 +149,11 @@ export async function entregarRecibo(supabase, reciboId, injetados = {}) {
       .eq("id", reciboId)
       .maybeSingle();
     if (erroRecibo) {
-      log.error(`[receita-saude/entrega] recibo ${reciboId}: não carregou o recibo: ${erroRecibo.message}`);
-      return pulados();
+      // Só o código do banco: a mensagem pode trazer valores de colunas (CPF, e-mail do pagador).
+      log.error(
+        `[receita-saude/entrega] recibo ${reciboId}: leitura do recibo falhou (código ${erroRecibo.code ?? "desconhecido"}); entrega adiada`,
+      );
+      return adiados();
     }
     // Ambiente do próprio recibo: sandbox nunca vai ao paciente, nem se o profissional já está
     // em produção. Sem PDF não há o que entregar.

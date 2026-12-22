@@ -125,12 +125,14 @@ test("decidirPosEntrega: tentou conta 1 tentativa; tudo pulado encerra em silên
     novaContagem: 1,
     encerradaEmSilencio: false,
     esgotada: false,
+    adiada: false,
   });
   assert.deepEqual(decidirPosEntrega(0, estados("pulado", "pulado", "pulado")), {
     tentou: false,
     novaContagem: 3,
     encerradaEmSilencio: true,
     esgotada: false,
+    adiada: false,
   });
   assert.equal(decidirPosEntrega(1, estados("falhou", "pulado", "pulado")).esgotada, false);
   assert.equal(decidirPosEntrega(2, estados("falhou", "pulado", "pulado")).esgotada, true);
@@ -140,6 +142,22 @@ test("decidirPosEntrega: tentou conta 1 tentativa; tudo pulado encerra em silên
 
   assert.equal(entregaEsgotada(3, estados("pulado", "falhou", "pulado")), true);
   assert.equal(entregaEsgotada(2, estados("falhou", "falhou", "falhou")), false);
+});
+
+test("decidirPosEntrega: 'adiado' (a entrega não conseguiu ler o recibo) não encerra, não conta tentativa e não esgota", () => {
+  const adiados = { email: "adiado", whatsapp: "adiado", copia: "adiado" };
+  for (const contagem of [0, 1, 2, null, undefined]) {
+    assert.deepEqual(decidirPosEntrega(contagem, adiados), {
+      tentou: false,
+      novaContagem: contagem ?? 0,
+      encerradaEmSilencio: false,
+      esgotada: false,
+      adiada: true,
+    });
+  }
+  // Sem 'adiado' nada muda; com algum canal tentado, a tentativa vale como sempre.
+  assert.equal(decidirPosEntrega(2, { email: "falhou", whatsapp: "adiado", copia: "pulado" }).esgotada, true);
+  assert.equal(decidirPosEntrega(2, { email: "falhou", whatsapp: "adiado", copia: "pulado" }).adiada, false);
 });
 
 test("montarEmailAlertaRecibo: cada tipo tem assunto próprio, escapa o HTML e traz o que o profissional precisa", () => {
@@ -743,6 +761,84 @@ test("executarVarredura: tudo 'pulado' porque a entrega do callback reivindicou 
   assert.equal(depois.entregues, 1, "ainda há tentativas: o recibo é entregue na varredura seguinte");
   assert.equal(reciboDe(c, 7).tentativas_entrega, 1);
   assert.deepEqual(p.envios.emails.map((e) => e.to).sort(), ["pagador@example.com", "profissional@example.com"]);
+});
+
+// Faz falhar, uma vez, a leitura do recibo que entregarRecibo faz (a única consulta ao recibo que
+// termina em maybeSingle); as consultas da própria varredura seguem funcionando.
+const MENSAGEM_DO_BANCO = "valor-secreto-do-banco";
+function comFalhaNaLeituraDoRecibo(supabase) {
+  let restantes = 1;
+  return {
+    ...supabase,
+    from(nome) {
+      const consulta = supabase.from(nome);
+      if (nome !== "ReciboReceitaSaude") return consulta;
+      const original = consulta.executar.bind(consulta);
+      consulta.executar = () => {
+        if (restantes > 0 && consulta.op === "select" && consulta.terminal === "maybeSingle") {
+          restantes -= 1;
+          return { data: null, error: { code: "XX000", message: MENSAGEM_DO_BANCO } };
+        }
+        return original();
+      };
+      return consulta;
+    },
+  };
+}
+
+test("executarVarredura: erro de banco ao ler o recibo na entrega NÃO encerra o recibo nem consome tentativa; a varredura seguinte entrega", async () => {
+  const c = criarCenario({
+    ambiente: "producao",
+    recibos: [reciboEmitido({ id: 7, emitido_em: horasAntes(1), tentativas_entrega: 1 })],
+  });
+  const p = preparar(c, { extra: { ambiente: "producao" } });
+  const linhasDeLog = [];
+  p.deps.entrega = { ...p.deps.entrega, log: { error: (m) => linhasDeLog.push(String(m)) } };
+  const antes = structuredClone(reciboDe(c, 7));
+
+  const r = await executarVarredura(comFalhaNaLeituraDoRecibo(c.supabase), p.deps);
+
+  assert.equal(r.entregues, 0);
+  assert.equal(r.esgotadas, 0);
+  assert.equal(p.envios.emails.length, 0);
+  assert.deepEqual(reciboDe(c, 7), antes, "nem a tentativa nem o updated_at mudaram: não foi encerrado em silêncio");
+  assert.equal(p.alertas.enviados.length, 0);
+  assert.ok(linhasDeLog.some((l) => l.includes("[receita-saude/entrega]") && l.includes("XX000")), linhasDeLog.join(" | "));
+  assert.ok(linhasDeLog.every((l) => !l.includes(MENSAGEM_DO_BANCO)), "o texto do banco não vai para o log");
+
+  const depois = await p.correr();
+
+  assert.equal(depois.entregues, 1, "o banco voltou: o recibo é entregue");
+  assert.equal(reciboDe(c, 7).tentativas_entrega, 2);
+  assert.deepEqual(p.envios.emails.map((e) => e.to).sort(), ["pagador@example.com", "profissional@example.com"]);
+});
+
+test("executarVarredura: recibo que sumiu entre a leitura da varredura e a entrega continua 'pulado' e não é recriado nem alterado", async () => {
+  const c = criarCenario({
+    ambiente: "producao",
+    recibos: [reciboEmitido({ id: 7, emitido_em: horasAntes(1) })],
+  });
+  const p = preparar(c, { extra: { ambiente: "producao" } });
+  // Some logo depois de a varredura listar os candidatos: a leitura da entrega não acha a linha.
+  const supabase = {
+    ...c.supabase,
+    from(nome) {
+      const consulta = c.supabase.from(nome);
+      if (nome !== "ReciboReceitaSaude") return consulta;
+      const original = consulta.executar.bind(consulta);
+      consulta.executar = () => {
+        if (consulta.op === "select" && consulta.terminal === "maybeSingle") c.tabelas.ReciboReceitaSaude.length = 0;
+        return original();
+      };
+      return consulta;
+    },
+  };
+
+  const r = await executarVarredura(supabase, p.deps);
+
+  assert.equal(r.entregues, 0);
+  assert.equal(p.envios.emails.length, 0);
+  assert.equal(c.tabelas.ReciboReceitaSaude.length, 0);
 });
 
 test("executarVarredura: recibo cujos canais foram reivindicados e entregues pela outra entrega some do lote sozinho, sem consumir tentativa", async () => {

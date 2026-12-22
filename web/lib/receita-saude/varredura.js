@@ -99,14 +99,26 @@ export function entregaEsgotada(novaContagem, resultado) {
 // Decide o que fazer depois de entregarRecibo.
 // - Tentou algum canal (enviado/falhou): conta 1 tentativa; esgotada se chegou ao limite e ainda
 //   sobrou canal "falhou".
+// - Nenhum canal tentado e algum "adiado" (a entrega não conseguiu ler o recibo no banco): `adiada`.
+//   Não encerra, não conta tentativa e não grava nada: a próxima varredura repete. Sem isso, a falha
+//   do banco cairia no caso abaixo e fecharia o recibo como se não houvesse o que entregar.
 // - Todos "pulado" (nada permitido ou pendente): encerra em silêncio (contagem no limite, sem alerta),
 //   mas só se ninguém mexeu no recibo desde a leitura (ver a gravação em executarVarredura): "pulado"
 //   também é o que sai quando a entrega imediata do callback reivindicou os canais no meio.
 export function decidirPosEntrega(contagemAtual, resultado) {
   const estados = [resultado?.email, resultado?.whatsapp, resultado?.copia];
   const tentou = estados.some((e) => e === "enviado" || e === "falhou");
+  if (!tentou && estados.includes("adiado")) {
+    return { tentou: false, novaContagem: contagemAtual ?? 0, encerradaEmSilencio: false, esgotada: false, adiada: true };
+  }
   if (!tentou) {
-    return { tentou: false, novaContagem: LIMITE_TENTATIVAS_ENTREGA, encerradaEmSilencio: true, esgotada: false };
+    return {
+      tentou: false,
+      novaContagem: LIMITE_TENTATIVAS_ENTREGA,
+      encerradaEmSilencio: true,
+      esgotada: false,
+      adiada: false,
+    };
   }
   const novaContagem = (contagemAtual ?? 0) + 1;
   return {
@@ -114,6 +126,7 @@ export function decidirPosEntrega(contagemAtual, resultado) {
     novaContagem,
     encerradaEmSilencio: false,
     esgotada: entregaEsgotada(novaContagem, resultado),
+    adiada: false,
   };
 }
 
@@ -327,6 +340,9 @@ export async function executarVarredura(admin, deps) {
       try {
         const resultado = await entregarRecibo(admin, recibo.id, deps.entrega);
         const decisao = decidirPosEntrega(recibo.tentativas_entrega, resultado);
+        // Banco fora do ar na leitura do recibo: não grava nada (o motivo já foi para o log da
+        // entrega) e o recibo segue candidato na próxima varredura.
+        if (decisao.adiada) continue;
         if (Object.values(resultado).includes("enviado")) resumo.entregues += 1;
 
         // Otimista: só conta se ninguém mexeu na contagem entre a leitura e agora. O filtro de status

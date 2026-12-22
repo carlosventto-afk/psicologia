@@ -598,6 +598,10 @@ export async function reenviarEntregaAcao(reciboId) {
     }
 
     const resultado = await entregarRecibo(ctx.admin, recibo.id);
+    // "adiado" em todos os canais: o banco não deixou ler o recibo, nada foi enviado.
+    if (Object.values(resultado).includes("adiado")) {
+      return { error: "Não foi possível consultar o recibo agora. Tente de novo em instantes." };
+    }
     const nomes = { email: "e-mail ao pagador", whatsapp: "WhatsApp ao pagador", copia: "cópia ao profissional" };
     const lista = (estado) =>
       Object.entries(resultado)
