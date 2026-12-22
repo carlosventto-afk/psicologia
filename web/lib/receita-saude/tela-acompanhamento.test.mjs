@@ -91,12 +91,17 @@ test("bloqueio do emissor mostra a mensagem em português e a data, nunca dado c
 
 // ---------------------------------------------------------------- aviso da tela do Carnê-Leão
 
-test("aviso do Carnê-Leão: 'emitidos automaticamente' só com o emissor ativo neste ambiente e sem bloqueio", () => {
+test("aviso do Carnê-Leão: 'emitidos automaticamente' só com o emissor ativo em PRODUÇÃO e sem bloqueio", () => {
   assert.equal(avisoDoArquivoCarneLeao({ emissor: emissor(), ambienteApi: "producao" }), "automatico");
+});
+
+test("aviso do Carnê-Leão: no sandbox o recibo não tem validade fiscal, então o arquivo segue sendo a declaração real ('teste', nunca 'automatico')", () => {
   assert.equal(
     avisoDoArquivoCarneLeao({ emissor: emissor({ emissor_ambiente: "sandbox" }), ambienteApi: "sandbox" }),
-    "automatico",
+    "teste",
   );
+  // Ativado só no sandbox e a API já em produção: o emissor não está ativo aqui, continua "inativo".
+  assert.equal(avisoDoArquivoCarneLeao({ emissor: emissor({ emissor_ambiente: "sandbox" }), ambienteApi: "producao" }), "inativo");
 });
 
 test("aviso do Carnê-Leão: modo Rebots mas o emissor não está ativo (nunca ativado, desativado, outro ambiente, bloqueado, sem ambiente da API) é 'inativo'", () => {

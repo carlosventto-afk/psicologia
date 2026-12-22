@@ -24,7 +24,8 @@ export default async function PaginaCarneLeao({ searchParams }) {
     return <AvisoRecursoPago recurso="O Carnê-Leão" />;
   }
 
-  // Só diz que os recibos estão saindo sozinhos se o emissor está mesmo ativo neste ambiente.
+  // Só diz que os recibos estão saindo sozinhos se o emissor está mesmo ativo em produção; no sandbox
+  // os recibos não valem e o arquivo continua sendo a declaração real.
   const avisoReceitaSaude = avisoDoArquivoCarneLeao({
     emissor,
     ambienteApi: ambienteOuNull(process.env.REBOTS_API_URL),
@@ -76,6 +77,12 @@ export default async function PaginaCarneLeao({ searchParams }) {
           <Link href="/receita-saude" className="underline font-semibold">
             Ver recibos do Receita Saúde
           </Link>
+        </p>
+      )}
+
+      {avisoReceitaSaude === "teste" && (
+        <p className="text-sm text-yellow-800 bg-yellow-50 border border-yellow-200 rounded-lg px-4 py-2">
+          SANDBOX: os recibos de teste não têm validade fiscal; este arquivo continua sendo a declaração real.
         </p>
       )}
 

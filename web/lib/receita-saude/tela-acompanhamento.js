@@ -67,16 +67,20 @@ export function estadoDoAcompanhamento({ temCarneLeao, emissor, ambienteApi } = 
 
 /**
  * Aviso no alto da tela do Carnê-Leão, para quem escolheu a emissão automática (modo Rebots).
- * "automatico": o emissor está de fato ativo neste ambiente e sem bloqueio, então os recibos saem
- * sozinhos e o arquivo serve só para conferência. "inativo": o modo foi escolhido mas o emissor não
- * está ativo (nunca ativado, desativado, ativado em outro ambiente, bloqueado ou API sem ambiente
- * configurado): dizer que os recibos estão saindo seria falso. null: fora do modo Rebots.
+ * "automatico": o emissor está de fato ativo em PRODUÇÃO e sem bloqueio, então os recibos saem
+ * sozinhos (com validade fiscal) e o arquivo serve só para conferência. "teste": o emissor está
+ * ativo, mas no sandbox: os recibos não têm validade fiscal e o arquivo continua sendo a declaração
+ * real, então a tela não pode dizer que a emissão automática é o caminho. "inativo": o modo foi
+ * escolhido mas o emissor não está ativo (nunca ativado, desativado, ativado em outro ambiente,
+ * bloqueado ou API sem ambiente configurado): dizer que os recibos estão saindo seria falso. null:
+ * fora do modo Rebots.
  * @param {{ emissor?: object|null, ambienteApi?: string|null }} entrada
- * @returns {"automatico"|"inativo"|null}
+ * @returns {"automatico"|"teste"|"inativo"|null}
  */
 export function avisoDoArquivoCarneLeao({ emissor, ambienteApi } = {}) {
   if (emissor?.modo !== "rebots") return null;
-  return emissorAtivoNoAmbiente(emissor, ambienteApi) ? "automatico" : "inativo";
+  if (!emissorAtivoNoAmbiente(emissor, ambienteApi)) return "inativo";
+  return ambienteApi === "producao" ? "automatico" : "teste";
 }
 
 /**
