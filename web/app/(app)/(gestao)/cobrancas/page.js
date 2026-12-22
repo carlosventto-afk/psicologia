@@ -2,7 +2,9 @@ import Link from "next/link";
 import { listarCobrancas } from "@/lib/data/cobrancas";
 import { listarPacientesParaSelect } from "@/lib/data/pacientes";
 import { formatarMoeda } from "@/lib/formatar-moeda";
-import { mesFiltroValido } from "@/lib/cobranca";
+import { resumoCompetencia, rotuloCompetencia } from "@/lib/cobranca";
+import { competenciaAtual } from "@/lib/competencia";
+import CompetenciaBar from "@/components/CompetenciaBar";
 import SituacaoCobrancaBadge, { ROTULOS_DOCUMENTO, dataBR } from "@/components/SituacaoCobrancaBadge";
 
 const MESES = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
@@ -27,15 +29,15 @@ export default async function PaginaCobrancas({ searchParams }) {
   const { situacao = "", paciente = "", mes = "" } = await searchParams;
   const situacaoValida = SITUACOES.some((s) => s.valor && s.valor === situacao) ? situacao : "";
   const pacienteId = Number(paciente) || null;
-  const mesValido = mesFiltroValido(mes);
+  const mesAtivo = await competenciaAtual(mes);
 
   const [cobrancas, pacientes] = await Promise.all([
-    listarCobrancas({ situacao: situacaoValida || undefined, pacienteId: pacienteId ?? undefined, periodo: mesValido ?? undefined }),
+    listarCobrancas({ situacao: situacaoValida || undefined, pacienteId: pacienteId ?? undefined, periodo: mesAtivo ?? undefined }),
     listarPacientesParaSelect(null, pacienteId),
   ]);
-  const filtrado = Boolean(situacaoValida || pacienteId || mesValido);
+  const filtrado = Boolean(situacaoValida || pacienteId);
   const filtrosDoRelatorio = new URLSearchParams();
-  if (mesValido) filtrosDoRelatorio.set("mes", mesValido);
+  if (mesAtivo) filtrosDoRelatorio.set("mes", mesAtivo);
   if (pacienteId) filtrosDoRelatorio.set("paciente", String(pacienteId));
   const urlRelatorio = `/cobrancas/relatorio${filtrosDoRelatorio.size ? `?${filtrosDoRelatorio}` : ""}`;
   const urlEnvio = `/cobrancas/enviar${filtrosDoRelatorio.size ? `?${filtrosDoRelatorio}` : ""}`;
@@ -57,6 +59,15 @@ export default async function PaginaCobrancas({ searchParams }) {
         </div>
       </div>
 
+      <CompetenciaBar
+        mes={mesAtivo}
+        resumo={
+          mesAtivo
+            ? resumoCompetencia({ mes: mesAtivo, qtd: cobrancas.length, substantivo: ["cobrança", "cobranças"] })
+            : undefined
+        }
+      />
+
       <form className="flex flex-col gap-3 sm:flex-row sm:items-center">
         <select name="situacao" defaultValue={situacaoValida} aria-label="Situação" className="field mt-0 sm:max-w-48">
           {SITUACOES.map((s) => (
@@ -73,13 +84,6 @@ export default async function PaginaCobrancas({ searchParams }) {
             </option>
           ))}
         </select>
-        <input
-          type="month"
-          name="mes"
-          defaultValue={mesValido ?? ""}
-          aria-label="Mês"
-          className="field mt-0 sm:max-w-44"
-        />
         <button type="submit" className="btn-outline">
           Filtrar
         </button>
@@ -94,7 +98,9 @@ export default async function PaginaCobrancas({ searchParams }) {
         <p className="empty-state">
           {filtrado
             ? "Nenhuma cobrança encontrada com esses filtros."
-            : "Nenhuma cobrança ainda. Uma cobrança agrupa sessões realizadas de um paciente para você receber de uma vez e, se quiser, emitir recibo ou nota fiscal. Clique em \"Nova cobrança\" para começar."}
+            : mesAtivo
+              ? `Nenhuma cobrança em ${rotuloCompetencia(mesAtivo)}. Use "Ver todos" para ver as de outros meses.`
+              : "Nenhuma cobrança ainda. Uma cobrança agrupa sessões realizadas de um paciente para você receber de uma vez e, se quiser, emitir recibo ou nota fiscal. Clique em \"Nova cobrança\" para começar."}
         </p>
       ) : (
         <div className="space-y-3">
