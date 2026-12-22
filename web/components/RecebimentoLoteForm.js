@@ -5,7 +5,14 @@ import { escolherResponsavel } from "@/lib/cobranca";
 
 const estadoInicial = {};
 
-export default function RecebimentoLoteForm({ action, sessoes, contas, responsaveis, dataInicial }) {
+export default function RecebimentoLoteForm({
+  action,
+  sessoes,
+  contas,
+  responsaveis,
+  dataInicial,
+  textoVazio = "Nenhuma sessão em aberto — só é possível registrar crédito antecipado.",
+}) {
   const [state, formAction, pending] = useActionState(action, estadoInicial);
   const [selecionadas, setSelecionadas] = useState([]);
 
@@ -22,7 +29,7 @@ export default function RecebimentoLoteForm({ action, sessoes, contas, responsav
     <form action={formAction} className="space-y-4">
       <div className="card divide-y divide-border">
         {sessoes.length === 0 ? (
-          <p className="p-4 text-sm text-muted">Nenhuma sessão em aberto — só é possível registrar crédito antecipado.</p>
+          <p className="p-4 text-sm text-muted">{textoVazio}</p>
         ) : (
           sessoes.map((s) => (
             <label key={s.id} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">

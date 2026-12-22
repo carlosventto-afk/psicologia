@@ -7,6 +7,7 @@ import {
   hojeSaoPaulo,
 } from "@/lib/cobranca";
 import { listarPacientesComPendencias } from "@/lib/data/cobrancas";
+import { competenciaAtual } from "@/lib/competencia";
 import {
   criarCobrancasDoMes,
   gerarCobrancasDaCompetencia,
@@ -14,10 +15,11 @@ import {
 } from "@/lib/actions/cobrancas";
 import GerarTodasCobrancas from "@/components/GerarTodasCobrancas";
 import NovaCobrancaMesForm from "@/components/NovaCobrancaMesForm";
+import CompetenciaBar from "@/components/CompetenciaBar";
 
 export default async function PaginaNovaCobranca({ searchParams }) {
   const { mes: mesParam } = await searchParams;
-  const mes = mesDoParametro(mesParam);
+  const mes = mesDoParametro(await competenciaAtual(mesParam));
   const { inicio, fim } = intervaloDoMes(mes.ano, mes.mes);
   const pacientes = await listarPacientesComPendencias({ inicio, fim });
 
@@ -30,15 +32,7 @@ export default async function PaginaNovaCobranca({ searchParams }) {
         </Link>
       </div>
 
-      <form className="flex flex-col gap-3 sm:flex-row sm:items-center">
-        <label htmlFor="mes" className="text-sm font-semibold text-navy">
-          Mês de referência
-        </label>
-        <input id="mes" name="mes" type="month" defaultValue={valorMes(mes)} required className="field mt-0 sm:max-w-48" />
-        <button type="submit" className="btn-outline">
-          Carregar
-        </button>
-      </form>
+      <CompetenciaBar mes={valorMes(mes)} permitirTodos={false} />
 
       <GerarTodasCobrancas
         key={`gerar-${valorMes(mes)}`}
