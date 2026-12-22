@@ -359,6 +359,11 @@ export async function cancelarRecibo(supabase, cliente, reciboId, motivo) {
   return { ok: false, mensagem: resultado.mensagem, falha: resultado };
 }
 
+// Recusa de reenviar / emitir de novo um recibo cuja linha já está no arquivo do Carnê-Leão.
+// `acao`: "reenviar" | "emitir".
+const motivoJaNoArquivo = (acao) =>
+  `Este pagamento já foi incluído no arquivo do Carnê-Leão; ${acao === "emitir" ? "emitir o recibo de novo" : "reenviar o recibo"} o declararia duas vezes. Se o arquivo ainda não foi entregue à Receita, desmarque o pagamento na tela do Carnê-Leão (botão "Desmarcar") e ${acao === "emitir" ? "emita o recibo de novo" : "reenvie o recibo"}.`;
+
 // Alguma linha de pagamento do recibo já entrou num arquivo do Carnê-Leão? Lança ErroDeBanco se
 // o banco falhar.
 async function haLinhaNoArquivo(supabase, reciboId) {
@@ -391,11 +396,7 @@ export async function reenviarCorrigido(supabase, reciboId) {
     // aconteceu foi a mudança de estado, não o arquivo.
     const atual = await lerRecibo(supabase, reciboId);
     if (atual?.status !== "erro" || atual.erro_reenviavel !== true) return mudou;
-    return {
-      ok: false,
-      motivo:
-        'Este pagamento já foi incluído no arquivo do Carnê-Leão; reenviar o recibo o declararia duas vezes. Se o arquivo ainda não foi entregue à Receita, desmarque o pagamento na tela do Carnê-Leão (botão "Desmarcar") e reenvie o recibo.',
-    };
+    return { ok: false, motivo: motivoJaNoArquivo("reenviar") };
   }
 
   const voltou = await atualizarSe(
@@ -409,7 +410,8 @@ export async function reenviarCorrigido(supabase, reciboId) {
 
 // "Emitir de novo": de um recibo em erro definitivo ou cancelado cria OUTRO recibo (id
 // novo). Relê as linhas ATUAIS do recibo antigo e revalida, para valer o CPF que o
-// profissional corrigiu no cadastro (o snapshot antigo reenviaria o mesmo erro).
+// profissional corrigiu no cadastro (o snapshot antigo reenviaria o mesmo erro). Do erro
+// definitivo, recusa se alguma linha já foi para o arquivo do Carnê-Leão (R24, ver abaixo).
 // Clique duplo: o segundo insert bate no índice único e devolve { novoId: null }.
 export async function emitirDeNovo(supabase, reciboId, { listarLinhas, hoje, emissor, ambiente }) {
   const recusa = (motivo) => ({ novoId: null, motivo });
@@ -427,6 +429,19 @@ export async function emitirDeNovo(supabase, reciboId, { listarLinhas, hoje, emi
   if (emissor?.owner !== antigo.owner) return recusa("O emissor informado não é o dono deste recibo.");
   if (antigo.recebimento == null) return recusa("O recebimento deste recibo foi excluído.");
   if (!cpfComDigitosValidos(emissor.cpf_emissor)) return recusa(MOTIVO_CPF_EMISSOR);
+
+  // R24: o recibo em erro definitivo não segura a linha (só o callback de uma emissão com sucesso
+  // marca `carne_leao_gerado_em`), então a marca de uma linha dele veio da exportação manual do
+  // Carnê-Leão: emitir de novo declararia o pagamento duas vezes (arquivo e Rebots). No cancelado a
+  // marca é da própria emissão (callback), e é por isso que `jaGerado` é descartado mais abaixo.
+  if (antigo.status === "erro") {
+    try {
+      if (await haLinhaNoArquivo(supabase, antigo.id)) return recusa(motivoJaNoArquivo("emitir"));
+    } catch (erro) {
+      registrarErro(`recibo ${reciboId}: emitir de novo: conferência das linhas no arquivo`, erro);
+      return recusa(TENTAR_DE_NOVO);
+    }
+  }
 
   const dia = antigo.data_pagamento;
   const linhas = await listarLinhas({ dataInicio: dia, dataFim: dia });

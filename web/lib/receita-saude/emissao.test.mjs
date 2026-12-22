@@ -753,6 +753,11 @@ test("emitirDeNovo: de cancelado cria outro recibo em fila, com o ambiente do co
 test("emitirDeNovo: de erro definitivo usa os CPFs ATUAIS do cadastro, não o snapshot errado", async () => {
   const c = cenarioDeNovo({
     antigo: { status: "erro", erro_reenviavel: false, erro_codigo: "50", cpf_pagador: "11111111111" },
+    linhas: [
+      linha({ pagamentoId: 1, reciboId: 1, dataAtendimento: "2026-12-05" }),
+      linha({ pagamentoId: 2, reciboId: 1, dataAtendimento: "2026-12-12" }),
+      linha({ pagamentoId: 3, reciboId: 2, recebimentoId: 11, pacienteId: 21 }),
+    ],
   });
   const r = await emitirDeNovo(c.supabase, 1, c.deps);
   assert.equal(typeof r.novoId, "number");
@@ -772,6 +777,68 @@ test("emitirDeNovo: se o CPF continua errado no cadastro, não cria nada e expli
   assert.match(r.motivo, /CPF do pagador/);
   assert.equal(recibosDe(c).length, 2);
   assert.deepEqual(vinculos(c), [[1, 1], [2, 1]]);
+});
+
+// R24: o recibo em erro definitivo não segura a linha (só o callback de uma emissão marca as
+// linhas), então a marca `carne_leao_gerado_em` de uma linha dele veio da exportação manual:
+// emitir de novo declararia o mesmo pagamento duas vezes. No cancelado, quem marcou as linhas foi
+// a própria emissão (callback), e a decisão da T8 de ignorar a marca continua valendo.
+const MARCA_DO_ARQUIVO = "2026-12-14T10:00:00Z";
+const linhasDoAntigo = (marcadas) => [
+  linha({ pagamentoId: 1, reciboId: 1, dataAtendimento: "2026-12-05", jaGerado: marcadas.includes(1) ? MARCA_DO_ARQUIVO : null }),
+  linha({ pagamentoId: 2, reciboId: 1, dataAtendimento: "2026-12-12", jaGerado: marcadas.includes(2) ? MARCA_DO_ARQUIVO : null }),
+  linha({ pagamentoId: 3, reciboId: 2, recebimentoId: 11, pacienteId: 21 }),
+];
+
+test("emitirDeNovo (R24): recibo em erro definitivo com linha já no arquivo do Carnê-Leão é recusado, sem criar nada", async () => {
+  for (const marcadas of [[1], [2], [1, 2]]) {
+    const c = cenarioDeNovo({
+      antigo: { status: "erro", erro_reenviavel: false, erro_codigo: "50" },
+      linhas: linhasDoAntigo(marcadas),
+    });
+    const antes = structuredClone(recibosDe(c));
+    const vinculosAntes = vinculos(c);
+    const operacoesAntes = c.supabase.operacoes.length;
+
+    const r = await emitirDeNovo(c.supabase, 1, c.deps);
+
+    assert.equal(r.novoId, null, `marcadas ${marcadas}`);
+    assert.match(r.motivo, /já foi incluído no arquivo do Carnê-Leão/);
+    assert.match(r.motivo, /duas vezes/);
+    assert.match(r.motivo, /Desmarcar/);
+    assert.deepEqual(recibosDe(c), antes, "nenhum recibo novo e o antigo intacto");
+    assert.deepEqual(vinculos(c), vinculosAntes);
+    assert.equal(c.supabase.operacoes.length, operacoesAntes, "nenhuma escrita");
+  }
+});
+
+test("emitirDeNovo (R24): recibo em erro definitivo sem linha no arquivo é refeito normalmente", async () => {
+  const c = cenarioDeNovo({
+    antigo: { status: "erro", erro_reenviavel: false, erro_codigo: "50" },
+    linhas: linhasDoAntigo([]),
+  });
+  const r = await emitirDeNovo(c.supabase, 1, c.deps);
+  assert.equal(typeof r.novoId, "number");
+  assert.equal(recibosDe(c).length, 3);
+});
+
+test("emitirDeNovo (R24): só contam as linhas do recibo antigo (marca em linha de outro recibo não impede)", async () => {
+  const c = cenarioDeNovo({
+    antigo: { status: "erro", erro_reenviavel: false, erro_codigo: "50" },
+    linhas: [
+      linha({ pagamentoId: 1, reciboId: 1, dataAtendimento: "2026-12-05" }),
+      linha({ pagamentoId: 3, reciboId: 2, recebimentoId: 11, pacienteId: 21, jaGerado: MARCA_DO_ARQUIVO }),
+    ],
+  });
+  const r = await emitirDeNovo(c.supabase, 1, c.deps);
+  assert.equal(typeof r.novoId, "number");
+});
+
+test("emitirDeNovo (R24): recibo cancelado com linha já no arquivo continua podendo ser refeito (o callback marcou as linhas)", async () => {
+  const c = cenarioDeNovo({ antigo: { status: "cancelado" }, linhas: linhasDoAntigo([1, 2]) });
+  const r = await emitirDeNovo(c.supabase, 1, c.deps);
+  assert.equal(typeof r.novoId, "number");
+  assert.equal(recibosDe(c).length, 3);
 });
 
 test("emitirDeNovo: só de erro definitivo ou cancelado; emitido, fila, processando, cancelando e erro reenviável dão null", async () => {
@@ -1104,6 +1171,23 @@ test("emitirDeNovo: erro de banco ao ler o recibo antigo pede para tentar de nov
   assert.match(r.motivo, /tente novamente/i);
   assert.doesNotMatch(r.motivo, /não encontrado/i);
   assert.equal(recibosDe(c).length, 2);
+  assertLogDeBanco(erros);
+});
+
+test("emitirDeNovo (R24): erro de banco ao conferir as linhas do arquivo pede para tentar de novo, não cria nada e registra", async (t) => {
+  const erros = capturarErros(t);
+  const c = cenarioDeNovo({
+    antigo: { status: "erro", erro_reenviavel: false, erro_codigo: "50" },
+    linhas: linhasDoAntigo([]),
+  });
+  const supabase = comFalhaDeBanco(c.supabase, { tabela: "RecebimentoSessao", op: "select" });
+
+  const r = await emitirDeNovo(supabase, 1, c.deps);
+
+  assert.equal(r.novoId, null);
+  assert.match(r.motivo, /tente novamente/i);
+  assert.equal(recibosDe(c).length, 2);
+  assert.deepEqual(vinculos(c), [[1, 1], [2, 1], [3, 2]]);
   assertLogDeBanco(erros);
 });
 
