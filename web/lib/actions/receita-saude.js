@@ -353,9 +353,9 @@ export async function ativarEmissorAcao(_prevState, _formData) {
       emissor_ambiente: ambiente,
       cpf_emissor: cpf,
       registro_emissor: checklist.registroNormalizado,
-      // Marco: só entram recibos de recebimentos a partir daqui. Fica o da primeira ativação,
-      // exceto ao trocar de ambiente (sandbox -> produção): o que foi pago durante o teste não
-      // vira recibo real retroativo.
+      // Marco: só entram recibos de recebimentos a partir daqui. Fica o da primeira ativação e é
+      // renovado em QUALQUER troca de ambiente (sandbox -> produção e produção -> sandbox), para o
+      // que foi pago antes da troca não virar recibo retroativo no ambiente novo.
       ativado_em: !emissor.ativado_em || emissor.emissor_ambiente !== ambiente ? dataDeAgora : emissor.ativado_em,
       bloqueio_codigo: null,
       bloqueio_mensagem: null,
