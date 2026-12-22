@@ -478,7 +478,8 @@ export async function cancelarReciboAcao(reciboId, motivo) {
 }
 
 // Reenvia um recibo com erro corrigível (mesmo receipt_id): volta para a fila e já tenta enviar.
-// Zera `alertada_em`: sem isso, um segundo erro do mesmo recibo nunca seria alertado pela varredura.
+// `alertada_em` é zerado pela própria reenviarCorrigido, na mesma gravação que devolve o recibo à
+// fila: sem isso, um segundo erro do mesmo recibo nunca seria alertado pela varredura.
 export async function reenviarCorrigidoAcao(reciboId) {
   return executar("reenviarCorrigido", async () => {
     const ctx = await obterContexto();
@@ -503,14 +504,6 @@ export async function reenviarCorrigidoAcao(reciboId) {
 
     if (!(await reenviarCorrigido(ctx.admin, recibo.id))) {
       return { error: "Este recibo mudou de estado (talvez já tenha sido reenviado). Atualize a página." };
-    }
-    const { error: erroAlerta } = await ctx.admin
-      .from(RECIBOS)
-      .update({ alertada_em: null, updated_at: agora() })
-      .eq("id", recibo.id)
-      .eq("owner", ctx.user.id);
-    if (erroAlerta) {
-      console.error(`[receita-saude/acao] recibo ${recibo.id}: alertada_em não zerado: ${erroAlerta.message}`);
     }
 
     return { mensagem: textoDoEnvio(await tentarEnviar(ctx.admin, cliente, recibo.id)) };

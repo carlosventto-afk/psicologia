@@ -362,12 +362,14 @@ export async function cancelarRecibo(supabase, cliente, reciboId, motivo) {
 // Erro corrigível (com erro_reenviavel) volta para a fila com o mesmo receipt_id. Devolve
 // true se voltou, false se o recibo já tinha mudado de estado; lança ErroDeBanco se o
 // banco falhar (não é "mudou de estado").
+// `alertada_em` é zerado na MESMA gravação: numa segunda escrita, uma falha dela deixaria o
+// recibo na fila com o alerta antigo, e um novo erro dele nunca mais seria avisado.
 export function reenviarCorrigido(supabase, reciboId) {
   return atualizarSe(
     supabase,
     reciboId,
     { status: "erro", erro_reenviavel: true },
-    { status: "fila", erro_codigo: null, erro_mensagem: null, erro_reenviavel: false },
+    { status: "fila", erro_codigo: null, erro_mensagem: null, erro_reenviavel: false, alertada_em: null },
   );
 }
 

@@ -612,6 +612,25 @@ test("reenviarCorrigido: erro reenviável volta para fila com o mesmo id e os er
   assert.equal(typeof r.updated_at, "string");
 });
 
+test("reenviarCorrigido: zera alertada_em na MESMA gravação que devolve à fila (um novo erro do recibo volta a ser alertado)", async () => {
+  const c = cenario({
+    recibos: [recibo({ id: 7, status: "erro", erro_reenviavel: true, erro_codigo: "31", alertada_em: "2026-12-20T10:00:00.000Z" })],
+  });
+  assert.equal(await reenviarCorrigido(c.supabase, 7), true);
+
+  assert.equal(recibosDe(c)[0].status, "fila");
+  assert.equal(recibosDe(c)[0].alertada_em, null);
+  const gravacoes = c.supabase.operacoes.filter((o) => o.tabela === "ReciboReceitaSaude" && o.op === "update");
+  assert.equal(gravacoes.length, 1, "uma gravação só: não há segunda escrita que possa falhar sozinha");
+});
+
+test("reenviarCorrigido: quem perde a corrida (recibo já fora de erro) não mexe em alertada_em", async () => {
+  const alertada = "2026-12-20T10:00:00.000Z";
+  const c = cenario({ recibos: [recibo({ id: 7, status: "emitido", alertada_em: alertada })] });
+  assert.equal(await reenviarCorrigido(c.supabase, 7), false);
+  assert.equal(recibosDe(c)[0].alertada_em, alertada);
+});
+
 test("reenviarCorrigido: só com erro reenviável", async () => {
   const casos = [
     recibo({ id: 1, status: "erro", erro_reenviavel: false, erro_codigo: "50" }),
