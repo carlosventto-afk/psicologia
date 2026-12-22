@@ -4,6 +4,10 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { verificarVinculosPaciente } from "@/lib/data/pacientes";
+import {
+  MENSAGEM_PACIENTE_COM_RECIBOS,
+  bloqueadoPorRecibosDaReceitaSaude,
+} from "@/lib/receita-saude/paciente-com-recibos";
 
 function dadosDoFormulario(formData) {
   return {
@@ -116,6 +120,8 @@ export async function excluirPaciente(id, prevState, formData) {
   const { error } = await supabase.from("Paciente").delete().eq("id", id);
 
   if (error) {
+    // Recibos da Receita Saúde automática guardam o histórico fiscal: o banco recusa a exclusão.
+    if (bloqueadoPorRecibosDaReceitaSaude(error)) return { error: MENSAGEM_PACIENTE_COM_RECIBOS };
     return { error: "Não foi possível excluir o paciente." };
   }
 

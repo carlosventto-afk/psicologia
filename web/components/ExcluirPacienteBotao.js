@@ -41,6 +41,11 @@ export default function ExcluirPacienteBotao({ pacienteId }) {
       <button type="submit" disabled={pending} className="link text-red-600 disabled:opacity-50">
         {pending ? "Excluindo..." : "Excluir"}
       </button>
+      {state?.error && (
+        <p role="alert" className="text-xs text-red-600 mt-1 max-w-xs">
+          {state.error}
+        </p>
+      )}
     </form>
   );
 }
