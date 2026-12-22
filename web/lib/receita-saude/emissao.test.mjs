@@ -756,3 +756,284 @@ test("emitirDeNovo: se reapontar as linhas falhar, apaga o recibo novo e devolve
   assert.equal(recibosDe(c).length, 2);
   assert.deepEqual(vinculos(c), [[1, 1], [2, 1], [3, 2]]);
 });
+
+// ------------------------------------------------------------------ erros de banco (nada de engolir)
+
+// Faz falhar com erro de banco as operações de `tabela`/`op` que casam com `quando` (uma
+// vez, por padrão); as seguintes funcionam. A mensagem simulada serve para provar que o
+// log só leva o código, nunca o texto do banco (que pode trazer valores de colunas).
+const MENSAGEM_DO_BANCO = "valor-secreto-do-banco";
+function comFalhaDeBanco(supabase, { tabela, op, quando = () => true, vezes = 1 }) {
+  let restantes = vezes;
+  return {
+    ...supabase,
+    from(nome) {
+      const consulta = supabase.from(nome);
+      if (nome !== tabela) return consulta;
+      const original = consulta.executar.bind(consulta);
+      consulta.executar = () => {
+        if (restantes > 0 && consulta.op === op && quando(consulta)) {
+          restantes -= 1;
+          return { data: null, error: { code: "XX000", message: MENSAGEM_DO_BANCO } };
+        }
+        return original();
+      };
+      return consulta;
+    },
+  };
+}
+
+function capturarErros(t) {
+  const linhas = [];
+  t.mock.method(console, "error", (...partes) => linhas.push(partes.map(String).join(" ")));
+  return linhas;
+}
+
+function assertLogDeBanco(erros, quantos = 1) {
+  assert.ok(erros.length >= quantos, `esperava pelo menos ${quantos} log(s) de erro, veio ${erros.length}`);
+  assert.ok(erros.every((l) => l.includes("[receita-saude/emissao]")), erros.join(" | "));
+  assert.ok(erros.some((l) => l.includes("XX000")), "o código do banco aparece no log");
+  assert.ok(erros.every((l) => !l.includes(MENSAGEM_DO_BANCO)), "o texto do banco não vai para o log");
+}
+
+const falhaNaRebots = (tipo = "validacao") => falha(tipo, "ISSUE_ERROR_99", "CPF recusado pela Receita");
+
+test("enviarRecibo: erro de banco ao ler o recibo adia (fila intacta) e registra, sem virar 'não encontrado'", async (t) => {
+  const erros = capturarErros(t);
+  const c = cenario({ recibos: [recibo()] });
+  const cliente = clienteFalso();
+  const supabase = comFalhaDeBanco(c.supabase, { tabela: "ReciboReceitaSaude", op: "select" });
+
+  assert.equal(await enviarRecibo(supabase, cliente, 1), "adiado");
+
+  assert.equal(cliente.chamadas.emitir.length, 0);
+  assert.equal(recibosDe(c)[0].status, "fila");
+  assert.equal(recibosDe(c)[0].tentativas_envio, 0);
+  assertLogDeBanco(erros);
+});
+
+test("enviarRecibo: erro de banco ao ler o emissor adia (não 'pulado' nem erro) e registra", async (t) => {
+  const erros = capturarErros(t);
+  const c = cenario({ recibos: [recibo()] });
+  const cliente = clienteFalso();
+  const supabase = comFalhaDeBanco(c.supabase, { tabela: "ReceitaSaudeEmissor", op: "select" });
+
+  assert.equal(await enviarRecibo(supabase, cliente, 1), "adiado");
+
+  assert.equal(cliente.chamadas.emitir.length, 0);
+  assert.equal(recibosDe(c)[0].status, "fila");
+  assertLogDeBanco(erros);
+});
+
+test("enviarRecibo: erro de banco ao reivindicar adia sem chamar a Rebots e deixa o recibo na fila", async (t) => {
+  const erros = capturarErros(t);
+  const c = cenario({ recibos: [recibo()] });
+  const cliente = clienteFalso();
+  const supabase = comFalhaDeBanco(c.supabase, {
+    tabela: "ReciboReceitaSaude",
+    op: "update",
+    quando: (q) => q.patch.status === "processando",
+  });
+
+  assert.equal(await enviarRecibo(supabase, cliente, 1), "adiado");
+
+  assert.equal(cliente.chamadas.emitir.length, 0);
+  assert.equal(recibosDe(c)[0].status, "fila");
+  assert.equal(recibosDe(c)[0].tentativas_envio, 0);
+  assertLogDeBanco(erros);
+});
+
+test("enviarRecibo: erro de banco ao marcar 'recebimento excluído' não grava erro definitivo: adia", async (t) => {
+  const erros = capturarErros(t);
+  const c = cenario({ recibos: [recibo({ recebimento: null })] });
+  const cliente = clienteFalso();
+  const supabase = comFalhaDeBanco(c.supabase, {
+    tabela: "ReciboReceitaSaude",
+    op: "update",
+    quando: (q) => q.patch.status === "erro",
+  });
+
+  assert.equal(await enviarRecibo(supabase, cliente, 1), "adiado");
+
+  assert.equal(recibosDe(c)[0].status, "fila", "continua na fila, repetível");
+  assert.equal(recibosDe(c)[0].erro_mensagem, null);
+  assertLogDeBanco(erros);
+});
+
+test("enviarRecibo: falha passageira da Rebots e erro de banco ao devolver para a fila: continua 'adiado' e o log diz que ficou processando", async (t) => {
+  const erros = capturarErros(t);
+  const c = cenario({ recibos: [recibo()] });
+  const supabase = comFalhaDeBanco(c.supabase, {
+    tabela: "ReciboReceitaSaude",
+    op: "update",
+    quando: (q) => q.patch.status === "fila",
+  });
+
+  assert.equal(await enviarRecibo(supabase, clienteFalso({ emitir: () => falha("temporario") }), 1), "adiado");
+
+  assert.equal(recibosDe(c)[0].status, "processando", "a volta para a fila falhou");
+  assertLogDeBanco(erros);
+  assert.ok(erros.some((l) => /processando/.test(l)), erros.join(" | "));
+});
+
+test("enviarRecibo: recusa definitiva da Rebots mas o banco falha ao gravar o erro: não vira 'erro'; volta para a fila e adia", async (t) => {
+  const erros = capturarErros(t);
+  const c = cenario({ recibos: [recibo()] });
+  const supabase = comFalhaDeBanco(c.supabase, {
+    tabela: "ReciboReceitaSaude",
+    op: "update",
+    quando: (q) => q.patch.status === "erro",
+  });
+
+  assert.equal(await enviarRecibo(supabase, clienteFalso({ emitir: () => falhaNaRebots() }), 1), "adiado");
+
+  assert.equal(recibosDe(c)[0].status, "fila", "ficou repetível");
+  assert.equal(recibosDe(c)[0].erro_mensagem, null, "nenhum erro definitivo gravado");
+  assertLogDeBanco(erros);
+});
+
+test("enviarRecibo: recusa definitiva, e o banco falha também ao gravar o erro e ao voltar para a fila: adia e registra as duas falhas", async (t) => {
+  const erros = capturarErros(t);
+  const c = cenario({ recibos: [recibo()] });
+  const supabase = comFalhaDeBanco(c.supabase, {
+    tabela: "ReciboReceitaSaude",
+    op: "update",
+    quando: (q) => q.patch.status === "erro" || q.patch.status === "fila",
+    vezes: 2,
+  });
+
+  assert.equal(await enviarRecibo(supabase, clienteFalso({ emitir: () => falhaNaRebots() }), 1), "adiado");
+
+  assert.equal(recibosDe(c)[0].status, "processando");
+  assertLogDeBanco(erros, 2);
+});
+
+test("enviarRecibo: sem erro de banco, nada vai para o log de erros", async (t) => {
+  const erros = capturarErros(t);
+  const c = cenario({ recibos: [recibo()] });
+  assert.equal(await enviarRecibo(c.supabase, clienteFalso(), 1), "enviado");
+  assert.equal(await enviarRecibo(c.supabase, clienteFalso(), 999), "pulado", "recibo que não existe de verdade continua 'pulado'");
+  assert.deepEqual(erros, []);
+});
+
+test("cancelarRecibo: erro de banco ao ler o recibo ou o emissor diz para tentar de novo (não 'não encontrado') e registra", async (t) => {
+  for (const tabela of ["ReciboReceitaSaude", "ReceitaSaudeEmissor"]) {
+    const erros = capturarErros(t);
+    const c = cenario({ recibos: [recibo({ status: "emitido" })] });
+    const cliente = clienteFalso();
+    const supabase = comFalhaDeBanco(c.supabase, { tabela, op: "select" });
+
+    const r = await cancelarRecibo(supabase, cliente, 1, "motivo");
+
+    assert.equal(r.ok, false, tabela);
+    assert.match(r.mensagem, /tente novamente/i, tabela);
+    assert.doesNotMatch(r.mensagem, /não encontrado|não está ativo/i, tabela);
+    assert.equal(cliente.chamadas.cancelar.length, 0);
+    assert.equal(recibosDe(c)[0].status, "emitido");
+    assertLogDeBanco(erros);
+    t.mock.restoreAll();
+  }
+});
+
+test("cancelarRecibo: erro de banco ao reivindicar não chama a Rebots e deixa o recibo emitido", async (t) => {
+  const erros = capturarErros(t);
+  const c = cenario({ recibos: [recibo({ status: "emitido" })] });
+  const cliente = clienteFalso();
+  const supabase = comFalhaDeBanco(c.supabase, {
+    tabela: "ReciboReceitaSaude",
+    op: "update",
+    quando: (q) => q.patch.status === "cancelando",
+  });
+
+  const r = await cancelarRecibo(supabase, cliente, 1, "motivo");
+
+  assert.equal(r.ok, false);
+  assert.match(r.mensagem, /tente novamente/i);
+  assert.equal(cliente.chamadas.cancelar.length, 0);
+  assert.equal(recibosDe(c)[0].status, "emitido");
+  assertLogDeBanco(erros);
+});
+
+test("cancelarRecibo: a Rebots recusa e o banco falha ao voltar para emitido: devolve o erro original e registra que ficou cancelando", async (t) => {
+  const erros = capturarErros(t);
+  const c = cenario({ recibos: [recibo({ status: "emitido" })] });
+  const supabase = comFalhaDeBanco(c.supabase, {
+    tabela: "ReciboReceitaSaude",
+    op: "update",
+    quando: (q) => q.patch.status === "emitido",
+  });
+
+  const r = await cancelarRecibo(supabase, clienteFalso({ cancelar: () => falha("temporario", null, "Rebots fora do ar") }), 1, "motivo");
+
+  assert.deepEqual(r, { ok: false, mensagem: "Rebots fora do ar" }, "o erro original não é escondido");
+  assert.equal(recibosDe(c)[0].status, "cancelando");
+  assertLogDeBanco(erros);
+  assert.ok(erros.some((l) => /cancelando/.test(l)), erros.join(" | "));
+});
+
+test("reenviarCorrigido: erro de banco lança (não vira 'mudou de estado')", async () => {
+  const c = cenario({ recibos: [recibo({ status: "erro", erro_reenviavel: true })] });
+  const supabase = comFalhaDeBanco(c.supabase, { tabela: "ReciboReceitaSaude", op: "update" });
+
+  await assert.rejects(
+    () => reenviarCorrigido(supabase, 1),
+    (erro) => {
+      assert.match(erro.message, /XX000/);
+      assert.doesNotMatch(erro.message, new RegExp(MENSAGEM_DO_BANCO));
+      return true;
+    },
+  );
+  assert.equal(recibosDe(c)[0].status, "erro");
+});
+
+test("emitirDeNovo: erro de banco ao ler o recibo antigo pede para tentar de novo (não 'não encontrado') e registra", async (t) => {
+  const erros = capturarErros(t);
+  const c = cenarioDeNovo();
+  const supabase = comFalhaDeBanco(c.supabase, { tabela: "ReciboReceitaSaude", op: "select" });
+
+  const r = await emitirDeNovo(supabase, 1, c.deps);
+
+  assert.equal(r.novoId, null);
+  assert.match(r.motivo, /tente novamente/i);
+  assert.doesNotMatch(r.motivo, /não encontrado/i);
+  assert.equal(recibosDe(c).length, 2);
+  assertLogDeBanco(erros);
+});
+
+test("criarRecibosElegiveis: vínculo falha e a compensação também (linhas não soltas): registra, mantém o motivo original e não apaga o recibo", async (t) => {
+  const erros = capturarErros(t);
+  const c = cenario({ linhas: [linha()] });
+  const supabase = comFalhaDeBanco(c.supabase, { tabela: "RecebimentoSessao", op: "update", vezes: 2 });
+
+  const r = await criarRecibosElegiveis(supabase, OWNER, c.deps);
+
+  assert.deepEqual(r.criados, []);
+  assert.equal(r.pendencias.length, 1);
+  assert.match(r.pendencias[0].motivo, /ligar o recibo às linhas/, "o erro original continua visível");
+  assert.equal(recibosDe(c).length, 1, "com as linhas ainda presas, apagar o recibo violaria a FK: fica registrado, não escondido");
+  assert.ok(erros.length >= 1, "a falha da compensação foi registrada");
+  assert.ok(erros.some((l) => /compensa|desfaz/i.test(l)), erros.join(" | "));
+  assert.ok(erros.every((l) => l.includes("[receita-saude/emissao]") && !l.includes(MENSAGEM_DO_BANCO)), erros.join(" | "));
+});
+
+test("criarRecibosElegiveis: vínculo falha, as linhas são soltas mas apagar o recibo falha: registra e mantém o motivo original", async (t) => {
+  const erros = capturarErros(t);
+  const c = cenario({ linhas: [linha()] });
+  const comVinculo = comFalhaNoVinculo(c.supabase);
+  const supabase = comFalhaDeBanco(comVinculo, { tabela: "ReciboReceitaSaude", op: "delete" });
+
+  const r = await criarRecibosElegiveis(supabase, OWNER, c.deps);
+
+  assert.equal(r.pendencias.length, 1);
+  assert.match(r.pendencias[0].motivo, /ligar o recibo às linhas/);
+  assert.deepEqual(vinculos(c), [[1, null]], "as linhas foram soltas");
+  assertLogDeBanco(erros);
+});
+
+test("criarRecibosElegiveis: compensação que funciona não registra erro nenhum", async (t) => {
+  const erros = capturarErros(t);
+  const c = cenario({ linhas: [linha()] });
+  await criarRecibosElegiveis(comFalhaNoVinculo(c.supabase), OWNER, c.deps);
+  assert.equal(recibosDe(c).length, 0);
+  assert.deepEqual(erros, []);
+});

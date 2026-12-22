@@ -13,6 +13,12 @@
 // (recebimento, paciente) são impedidos pelo índice único parcial recibo_ocupa_lugar
 // (violação = 23505). A coluna updated_at não tem gatilho: todo UPDATE a grava.
 //
+// Erros de banco: nunca viram "sem linha". Os auxiliares de leitura e de UPDATE lançam
+// ErroDeBanco (só com o código do banco: a mensagem pode trazer valores de colunas) e cada
+// operação decide o que fazer, sempre deixando o recibo num estado repetível: no envio, o
+// resultado é "adiado" (nunca "erro" definitivo por causa do banco) e o erro vai para o
+// log com o prefixo [receita-saude/emissao], sem payload nem token.
+//
 // Imports relativos, para rodar sob `node --test` sem o alias "@/".
 
 import { agruparEmRecibos } from "./agrupamento.js";
@@ -24,24 +30,59 @@ const TABELA = "ReciboReceitaSaude";
 const CODIGO_JA_RECEBIDO = "RECEIPT_ERROR_023";
 const MOTIVO_CPF_EMISSOR = "CPF do emissor ausente ou inválido";
 
+const EMISSORES = "ReceitaSaudeEmissor";
+const PREFIXO_LOG = "[receita-saude/emissao]";
+const TENTAR_DE_NOVO = "Não foi possível consultar o recibo agora. Tente novamente em instantes.";
+
 const agora = () => new Date().toISOString();
 
+// Falha do banco (distinta de "não há linha"). Só o código, nunca a mensagem do banco.
+class ErroDeBanco extends Error {
+  constructor(acao, tabela, erro) {
+    super(`Falha ao ${acao} (${tabela}, código ${erro?.code ?? "desconhecido"}).`);
+    this.name = "ErroDeBanco";
+    this.code = erro?.code ?? null;
+  }
+}
+
+function registrarErro(contexto, erro) {
+  console.error(`${PREFIXO_LOG} ${contexto} (código ${erro?.code ?? "desconhecido"}).`);
+}
+
 // UPDATE condicional: só altera se a linha ainda estiver como em `quando`. Devolve true
-// quando este chamador ganhou (uma linha alterada).
+// quando este chamador ganhou (uma linha alterada), false quando outro chegou antes.
+// Lança ErroDeBanco se o banco falhar (o resultado, nesse caso, é desconhecido).
 async function atualizarSe(supabase, reciboId, quando, campos) {
   let consulta = supabase.from(TABELA).update({ ...campos, updated_at: agora() }).eq("id", reciboId);
   for (const [coluna, valor] of Object.entries(quando)) consulta = consulta.eq(coluna, valor);
   const { data, error } = await consulta.select("id");
-  return !error && (data?.length ?? 0) > 0;
+  if (error) throw new ErroDeBanco("atualizar o recibo", TABELA, error);
+  return (data?.length ?? 0) > 0;
 }
 
-function lerRecibo(supabase, reciboId) {
-  return supabase.from(TABELA).select("*").eq("id", reciboId).maybeSingle();
-}
-
-async function lerEmissor(supabase, owner) {
-  const { data } = await supabase.from("ReceitaSaudeEmissor").select("*").eq("owner", owner).maybeSingle();
+// O recibo, ou null se não existe. Lança ErroDeBanco se o banco falhar.
+async function lerRecibo(supabase, reciboId) {
+  const { data, error } = await supabase.from(TABELA).select("*").eq("id", reciboId).maybeSingle();
+  if (error) throw new ErroDeBanco("ler o recibo", TABELA, error);
   return data ?? null;
+}
+
+// O emissor, ou null se não existe. Lança ErroDeBanco se o banco falhar.
+async function lerEmissor(supabase, owner) {
+  const { data, error } = await supabase.from(EMISSORES).select("*").eq("owner", owner).maybeSingle();
+  if (error) throw new ErroDeBanco("ler o emissor", EMISSORES, error);
+  return data ?? null;
+}
+
+// Devolve à fila um recibo que esta tentativa reivindicou (a Rebots não o aceitou, ou o erro
+// não pôde ser gravado). Nunca lança: se o banco falhar o recibo fica em `processando`
+// (o alerta de recibo parado pega) e o motivo vai para o log.
+async function devolverParaFila(supabase, reciboId, destaTentativa, contexto) {
+  try {
+    await atualizarSe(supabase, reciboId, destaTentativa, { status: "fila" });
+  } catch (erro) {
+    registrarErro(`recibo ${reciboId}: ${contexto}; ficou em processando`, erro);
+  }
 }
 
 // O cliente da Rebots não lança, por contrato. Se lançar, é falha passageira: repetir é
@@ -66,9 +107,23 @@ function diaDeAtivacao(emissor) {
 
 // Desfaz um recibo recém-criado: devolve as linhas ao que apontavam antes (a FK não deixa
 // apagar o recibo com linhas apontando para ele) e apaga o recibo, se ainda estiver em fila.
+// É uma compensação: nunca lança, para não esconder o erro que a motivou; se ela mesma
+// falhar, registra no log (e, se as linhas não foram soltas, nem tenta apagar o recibo).
 async function desfazerRecibo(supabase, reciboId, voltarPara) {
-  await supabase.from("RecebimentoSessao").update({ recibo_receita_saude: voltarPara }).eq("recibo_receita_saude", reciboId);
-  await supabase.from(TABELA).delete().eq("id", reciboId).eq("status", "fila");
+  try {
+    const { error: erroLinhas } = await supabase
+      .from("RecebimentoSessao")
+      .update({ recibo_receita_saude: voltarPara })
+      .eq("recibo_receita_saude", reciboId);
+    if (erroLinhas) {
+      registrarErro(`recibo ${reciboId}: compensação: não soltou as linhas; o recibo não foi apagado`, erroLinhas);
+      return;
+    }
+    const { error: erroRecibo } = await supabase.from(TABELA).delete().eq("id", reciboId).eq("status", "fila");
+    if (erroRecibo) registrarErro(`recibo ${reciboId}: compensação: não apagou o recibo`, erroRecibo);
+  } catch (erro) {
+    registrarErro(`recibo ${reciboId}: compensação falhou`, erro);
+  }
 }
 
 // Valida o grupo, insere o recibo em fila (com o snapshot do pagador) e aponta as linhas
@@ -143,21 +198,42 @@ export async function criarRecibosElegiveis(supabase, owner, { hoje, ambiente, l
 // Não confere `emissao_automatica`: quem chama decide se envia (o botão Emitir envia mesmo
 // com a chave desligada).
 export async function enviarRecibo(supabase, cliente, reciboId) {
-  const { data: recibo } = await lerRecibo(supabase, reciboId);
+  // Erro de banco: o que foi feito até aqui continua repetível, então "adiado" (a
+  // varredura tenta de novo) e o motivo vai para o log.
+  const adiar = (contexto, erro) => {
+    registrarErro(`recibo ${reciboId}: envio: ${contexto}`, erro);
+    return "adiado";
+  };
+
+  let recibo;
+  try {
+    recibo = await lerRecibo(supabase, reciboId);
+  } catch (erro) {
+    return adiar("leitura do recibo", erro);
+  }
   if (!recibo || recibo.status !== "fila") return "pulado";
 
   // O recebimento foi excluído (on delete set null): o recibo nunca deve ser enviado.
   if (recibo.recebimento == null) {
-    const marcou = await atualizarSe(
-      supabase,
-      reciboId,
-      { status: "fila" },
-      { status: "erro", erro_codigo: null, erro_mensagem: "O recebimento deste recibo foi excluído.", erro_reenviavel: false },
-    );
-    return marcou ? "erro" : "pulado";
+    try {
+      const marcou = await atualizarSe(
+        supabase,
+        reciboId,
+        { status: "fila" },
+        { status: "erro", erro_codigo: null, erro_mensagem: "O recebimento deste recibo foi excluído.", erro_reenviavel: false },
+      );
+      return marcou ? "erro" : "pulado";
+    } catch (erro) {
+      return adiar("gravação do erro de recebimento excluído", erro);
+    }
   }
 
-  const emissor = await lerEmissor(supabase, recibo.owner);
+  let emissor;
+  try {
+    emissor = await lerEmissor(supabase, recibo.owner);
+  } catch (erro) {
+    return adiar("leitura do emissor", erro);
+  }
   const pronto =
     emissor?.modo === "rebots" &&
     emissor.issuer_code &&
@@ -167,12 +243,19 @@ export async function enviarRecibo(supabase, cliente, reciboId) {
   if (!pronto) return "pulado";
 
   const tentativa = Number(recibo.tentativas_envio ?? 0);
-  const reivindicou = await atualizarSe(
-    supabase,
-    reciboId,
-    { status: "fila", tentativas_envio: tentativa },
-    { status: "processando", tentativas_envio: tentativa + 1 },
-  );
+  let reivindicou;
+  try {
+    reivindicou = await atualizarSe(
+      supabase,
+      reciboId,
+      { status: "fila", tentativas_envio: tentativa },
+      { status: "processando", tentativas_envio: tentativa + 1 },
+    );
+  } catch (erro) {
+    // Não se desfaz às cegas: se a reivindicação chegou a valer e outro processo já a
+    // refez, devolver à fila abriria a porta para um envio em dobro.
+    return adiar("reivindicação do recibo", erro);
+  }
   if (!reivindicou) return "pulado";
 
   const resultado = await chamarRebots(() =>
@@ -191,37 +274,66 @@ export async function enviarRecibo(supabase, cliente, reciboId) {
   // Só mexe se o recibo ainda é desta tentativa: o callback do sandbox pode já ter gravado.
   const destaTentativa = { status: "processando", tentativas_envio: tentativa + 1 };
   if (resultado.tipo === "temporario" || resultado.tipo === "auth") {
-    await atualizarSe(supabase, reciboId, destaTentativa, { status: "fila" });
+    await devolverParaFila(supabase, reciboId, destaTentativa, "voltar para a fila falhou");
     return "adiado";
   }
-  await atualizarSe(supabase, reciboId, destaTentativa, {
-    status: "erro",
-    erro_codigo: resultado.codigo ?? null,
-    erro_mensagem: resultado.mensagem,
-    erro_reenviavel: false,
-  });
-  return "erro";
+  try {
+    await atualizarSe(supabase, reciboId, destaTentativa, {
+      status: "erro",
+      erro_codigo: resultado.codigo ?? null,
+      erro_mensagem: resultado.mensagem,
+      erro_reenviavel: false,
+    });
+    return "erro";
+  } catch (erro) {
+    // A recusa não pôde ser gravada: não declara "erro" definitivo por causa do banco. Volta
+    // para a fila, e a próxima tentativa recebe a mesma recusa e a grava.
+    registrarErro(`recibo ${reciboId}: envio: gravação da recusa da Rebots`, erro);
+    await devolverParaFila(supabase, reciboId, destaTentativa, "voltar para a fila falhou");
+    return "adiado";
+  }
 }
 
 // Pede à Rebots o cancelamento de um recibo emitido. Em caso de sucesso o recibo fica
 // `cancelando` até o callback; qualquer falha o devolve a `emitido` com `ultimo_erro`.
 export async function cancelarRecibo(supabase, cliente, reciboId, motivo) {
-  const { data: recibo } = await lerRecibo(supabase, reciboId);
+  // Erro de banco antes de qualquer mudança: nada foi alterado, é só repetir.
+  const indisponivel = (contexto, erro) => {
+    registrarErro(`recibo ${reciboId}: cancelamento: ${contexto}`, erro);
+    return { ok: false, mensagem: TENTAR_DE_NOVO };
+  };
+
+  let recibo;
+  try {
+    recibo = await lerRecibo(supabase, reciboId);
+  } catch (erro) {
+    return indisponivel("leitura do recibo", erro);
+  }
   if (!recibo) return { ok: false, mensagem: "Recibo não encontrado." };
   if (recibo.status !== "emitido") return { ok: false, mensagem: "Só é possível cancelar um recibo emitido." };
 
-  const emissor = await lerEmissor(supabase, recibo.owner);
+  let emissor;
+  try {
+    emissor = await lerEmissor(supabase, recibo.owner);
+  } catch (erro) {
+    return indisponivel("leitura do emissor", erro);
+  }
   if (!emissor?.issuer_code || emissor.emissor_ambiente !== recibo.ambiente) {
     return { ok: false, mensagem: "O emissor deste recibo não está ativo no ambiente em que ele foi emitido." };
   }
 
   const tentativa = Number(recibo.tentativas_cancelamento ?? 0);
-  const reivindicou = await atualizarSe(
-    supabase,
-    reciboId,
-    { status: "emitido", tentativas_cancelamento: tentativa },
-    { status: "cancelando", tentativas_cancelamento: tentativa + 1, motivo_cancelamento: motivo },
-  );
+  let reivindicou;
+  try {
+    reivindicou = await atualizarSe(
+      supabase,
+      reciboId,
+      { status: "emitido", tentativas_cancelamento: tentativa },
+      { status: "cancelando", tentativas_cancelamento: tentativa + 1, motivo_cancelamento: motivo },
+    );
+  } catch (erro) {
+    return indisponivel("reivindicação do recibo", erro);
+  }
   if (!reivindicou) return { ok: false, mensagem: "Este recibo já está sendo cancelado ou mudou de estado." };
 
   const resultado = await chamarRebots(() =>
@@ -229,16 +341,23 @@ export async function cancelarRecibo(supabase, cliente, reciboId, motivo) {
   );
   if (resultado.ok) return { ok: true };
 
-  await atualizarSe(
-    supabase,
-    reciboId,
-    { status: "cancelando", tentativas_cancelamento: tentativa + 1 },
-    { status: "emitido", ultimo_erro: resultado.mensagem, motivo_cancelamento: null },
-  );
+  try {
+    await atualizarSe(
+      supabase,
+      reciboId,
+      { status: "cancelando", tentativas_cancelamento: tentativa + 1 },
+      { status: "emitido", ultimo_erro: resultado.mensagem, motivo_cancelamento: null },
+    );
+  } catch (erro) {
+    // O erro da Rebots é o que importa para quem pediu; o recibo ficou em `cancelando`.
+    registrarErro(`recibo ${reciboId}: cancelamento: voltar para emitido falhou; ficou em cancelando`, erro);
+  }
   return { ok: false, mensagem: resultado.mensagem };
 }
 
-// Erro corrigível (com erro_reenviavel) volta para a fila com o mesmo receipt_id.
+// Erro corrigível (com erro_reenviavel) volta para a fila com o mesmo receipt_id. Devolve
+// true se voltou, false se o recibo já tinha mudado de estado; lança ErroDeBanco se o
+// banco falhar (não é "mudou de estado").
 export function reenviarCorrigido(supabase, reciboId) {
   return atualizarSe(
     supabase,
@@ -255,7 +374,13 @@ export function reenviarCorrigido(supabase, reciboId) {
 export async function emitirDeNovo(supabase, reciboId, { listarLinhas, hoje, emissor, ambiente }) {
   const recusa = (motivo) => ({ novoId: null, motivo });
 
-  const { data: antigo } = await lerRecibo(supabase, reciboId);
+  let antigo;
+  try {
+    antigo = await lerRecibo(supabase, reciboId);
+  } catch (erro) {
+    registrarErro(`recibo ${reciboId}: emitir de novo: leitura do recibo`, erro);
+    return recusa(TENTAR_DE_NOVO);
+  }
   if (!antigo) return recusa("Recibo não encontrado.");
   const refazivel = antigo.status === "cancelado" || (antigo.status === "erro" && !antigo.erro_reenviavel);
   if (!refazivel) return recusa("Só é possível emitir de novo um recibo cancelado ou com erro que não pode ser reenviado.");
