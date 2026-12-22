@@ -182,3 +182,26 @@ test("aceita a linha inteira de resolverRecebimentoSessao (campos a mais são ig
   assert.equal(linhaOcupadaPorRecibo(linha({ reciboId: 7, reciboStatus: "cancelado" })), false);
   assert.equal(linhaOcupadaPorRecibo(linha()), false);
 });
+
+test("recibo de sandbox não tem validade fiscal: não prende a linha, em nenhum status", () => {
+  for (const reciboStatus of ["fila", "processando", "emitido", "cancelando", "erro", "cancelado"]) {
+    assert.equal(linhaOcupadaPorRecibo({ reciboId: 7, reciboStatus, reciboAmbiente: "sandbox" }), false, reciboStatus);
+  }
+});
+
+test("recibo de produção prende a linha como antes; o ambiente não solta erro nem cancelado", () => {
+  assert.equal(linhaOcupadaPorRecibo({ reciboId: 7, reciboStatus: "emitido", reciboAmbiente: "producao" }), true);
+  assert.equal(linhaOcupadaPorRecibo({ reciboId: 7, reciboStatus: "fila", reciboAmbiente: "producao" }), true);
+  assert.equal(linhaOcupadaPorRecibo({ reciboId: 7, reciboStatus: "erro", reciboAmbiente: "producao" }), false);
+  assert.equal(linhaOcupadaPorRecibo({ reciboId: 7, reciboStatus: "cancelado", reciboAmbiente: "producao" }), false);
+});
+
+test("ambiente que não veio ou desconhecido, com recibo ativo: conservador, a linha fica presa", () => {
+  assert.equal(linhaOcupadaPorRecibo({ reciboId: 7, reciboStatus: "emitido", reciboAmbiente: null }), true);
+  assert.equal(linhaOcupadaPorRecibo({ reciboId: 7, reciboStatus: "emitido", reciboAmbiente: undefined }), true);
+  assert.equal(linhaOcupadaPorRecibo({ reciboId: 7, reciboStatus: "emitido", reciboAmbiente: "homologacao" }), true);
+});
+
+test("sem recibo, o ambiente solto na linha não muda nada", () => {
+  assert.equal(linhaOcupadaPorRecibo({ reciboId: null, reciboStatus: null, reciboAmbiente: "producao" }), false);
+});

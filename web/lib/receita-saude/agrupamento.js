@@ -18,9 +18,16 @@ const STATUS_QUE_LIBERAM = ["erro", "cancelado"];
 // Conservadora de propósito: com recibo ligado (reciboId) mas status que não veio (embed nulo
 // por RLS ou corrida) ou que o código não conhece, a linha conta como presa. Deixá-la fora do
 // arquivo custa uma conferência; exportá-la duplica a declaração.
-// Recebe a linha de resolverRecebimentoSessao (lib/data/carne-leao.js): { reciboId, reciboStatus }.
+//
+// Recibo de sandbox (reciboAmbiente === "sandbox") não tem validade fiscal e a spec o deixa fora
+// da exportação e dos totais: nunca prende a linha, em nenhum status; senão quem testa em
+// sandbox, ou depois passa à produção, perderia pagamentos reais do arquivo. reciboAmbiente é
+// opcional: ausente (ou desconhecido) com recibo ativo continua preso, pela mesma regra.
+// Recebe a linha de resolverRecebimentoSessao (lib/data/carne-leao.js):
+// { reciboId, reciboStatus, reciboAmbiente }.
 export function linhaOcupadaPorRecibo(linha) {
   if (linha?.reciboId == null) return false;
+  if (linha.reciboAmbiente === "sandbox") return false;
   if (STATUS_QUE_OCUPAM.includes(linha.reciboStatus)) return true;
   return !STATUS_QUE_LIBERAM.includes(linha.reciboStatus);
 }

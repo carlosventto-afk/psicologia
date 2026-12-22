@@ -15,8 +15,8 @@ const PERIODO = { dataInicio: "2027-01-01", dataFim: "2027-01-31" };
 const DONO = "00000000-0000-4000-8000-000000000001";
 
 // Linha de RecebimentoSessao no formato de SELECT_RECEBIMENTO_SESSAO (ids como string, como o
-// PostgREST devolve bigint). `recibo`: { id, status } ou null; `embed: false` simula o embed que
-// não veio (RLS) mesmo com recibo_receita_saude preenchido.
+// PostgREST devolve bigint). `recibo`: { id, status, ambiente } ou null (ambiente padrão: produção);
+// `embed: false` simula o embed que não veio (RLS) mesmo com recibo_receita_saude preenchido.
 function linhaDoBanco({ id, recibo = null, embed = true, cpfBeneficiario = "52998224725" }) {
   return {
     id: String(id),
@@ -24,7 +24,7 @@ function linhaDoBanco({ id, recibo = null, embed = true, cpfBeneficiario = "5299
     carne_leao_gerado_em: null,
     recebimento: String(1000 + id),
     recibo_receita_saude: recibo ? String(recibo.id) : null,
-    Recibo: recibo && embed ? { status: recibo.status } : null,
+    Recibo: recibo && embed ? { status: recibo.status, ambiente: recibo.ambiente ?? "producao" } : null,
     Recebimento: {
       data_recebimento: "2027-01-10",
       Cobranca: [],
@@ -75,6 +75,7 @@ function criarSupabase(linhas) {
 
 // 1 sem recibo | 2 emitido | 3 fila | 4 processando | 5 cancelando | 6 erro | 7 cancelado
 // 8 recibo ligado mas embed ausente | 9 emitido e sem CPF do beneficiário
+// 10 emitido em sandbox | 11 fila em sandbox
 const BANCO = [
   linhaDoBanco({ id: 1 }),
   linhaDoBanco({ id: 2, recibo: { id: 502, status: "emitido" } }),
@@ -85,6 +86,8 @@ const BANCO = [
   linhaDoBanco({ id: 7, recibo: { id: 507, status: "cancelado" } }),
   linhaDoBanco({ id: 8, recibo: { id: 508, status: "emitido" }, embed: false }),
   linhaDoBanco({ id: 9, recibo: { id: 509, status: "emitido" }, cpfBeneficiario: "" }),
+  linhaDoBanco({ id: 10, recibo: { id: 510, status: "emitido", ambiente: "sandbox" } }),
+  linhaDoBanco({ id: 11, recibo: { id: 511, status: "fila", ambiente: "sandbox" } }),
 ];
 
 const ids = (lista) => lista.map((p) => p.pagamentoId);
@@ -98,12 +101,20 @@ test("resolverRecebimentoSessao devolve o status do recibo do embed, ou null sem
   assert.equal(resolverRecebimentoSessao(BANCO[7]).reciboId, 508);
 });
 
+test("resolverRecebimentoSessao devolve também o ambiente do recibo, ou null sem o embed", () => {
+  assert.equal(resolverRecebimentoSessao(BANCO[1]).reciboAmbiente, "producao");
+  assert.equal(resolverRecebimentoSessao(BANCO[9]).reciboAmbiente, "sandbox");
+  assert.equal(resolverRecebimentoSessao(BANCO[0]).reciboAmbiente, null);
+  assert.equal(resolverRecebimentoSessao(BANCO[7]).reciboAmbiente, null);
+});
+
 test("a lista do arquivo traz só linhas sem recibo ativo; erro e cancelado continuam nela", async () => {
   const { elegiveis, semCpf, comRecibo } = await listarPagamentosElegiveis(PERIODO, {
     supabase: criarSupabase(BANCO),
     ownerId: DONO,
   });
-  assert.deepEqual(ids(elegiveis), [1, 6, 7]);
+  // 10 e 11 têm recibo de sandbox (sem validade fiscal): a linha continua no arquivo.
+  assert.deepEqual(ids(elegiveis), [1, 6, 7, 10, 11]);
   assert.deepEqual(ids(semCpf), []);
   // O que ficou de fora, com o motivo à mão da tela: ativos, o de embed ausente e o sem CPF.
   assert.deepEqual(ids(comRecibo), [2, 3, 4, 5, 8, 9]);
@@ -115,8 +126,8 @@ test("o envio automático (excluirJaGerados) também não recebe linha com recib
     ownerId: DONO,
     excluirJaGerados: true,
   });
-  assert.deepEqual(ids(elegiveis), [1, 6, 7]);
-  assert.ok(!elegiveis.some((p) => p.reciboStatus === "emitido"));
+  assert.deepEqual(ids(elegiveis), [1, 6, 7, 10, 11]);
+  assert.ok(!elegiveis.some((p) => p.reciboStatus === "emitido" && p.reciboAmbiente === "producao"));
 });
 
 test("o arquivo manual (por ids escolhidos na tela) descarta linha que ganhou recibo ativo", async () => {
@@ -126,7 +137,7 @@ test("o arquivo manual (por ids escolhidos na tela) descarta linha que ganhou re
       BANCO.map((r) => Number(r.id)),
       PERIODO
     );
-    assert.deepEqual(ids(pagamentos), [1, 6, 7]);
+    assert.deepEqual(ids(pagamentos), [1, 6, 7, 10, 11]);
   } finally {
     delete globalThis.__supabaseDeTeste;
   }
@@ -138,5 +149,5 @@ test("sem ids a busca devolve vazio sem consultar o banco", async () => {
 
 test("a criação de recibos continua vendo as linhas que já têm recibo (quem decide é o agrupamento)", async () => {
   const linhas = await listarLinhasParaRecibo(PERIODO, { supabase: criarSupabase(BANCO), ownerId: DONO });
-  assert.deepEqual(ids(linhas), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  assert.deepEqual(ids(linhas), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
 });

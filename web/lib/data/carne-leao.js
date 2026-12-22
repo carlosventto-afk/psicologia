@@ -13,10 +13,11 @@ import { linhaOcupadaPorRecibo } from "../receita-saude/agrupamento.js";
 //
 // recebimento e recibo_receita_saude (ids) e os contatos (email, telefone) servem
 // ao Receita Saúde: agrupar as linhas em recibos e avisar quem pagou. O embed Recibo traz
-// só o status do recibo da Rebots (FK recibo_receita_saude): é com ele que a exportação do
-// Carnê-Leão deixa de fora a linha que já tem recibo ativo (linhaOcupadaPorRecibo).
+// só o status e o ambiente do recibo da Rebots (FK recibo_receita_saude): é com eles que a
+// exportação do Carnê-Leão deixa de fora a linha que já tem recibo ativo em produção
+// (linhaOcupadaPorRecibo); recibo de sandbox não tem validade fiscal e não prende a linha.
 const SELECT_RECEBIMENTO_SESSAO =
-  "id, valor_aplicado, carne_leao_gerado_em, recebimento, recibo_receita_saude, Recibo:ReciboReceitaSaude!recibo_receita_saude(status), Recebimento!inner(data_recebimento, Cobranca(tipo_documento), ResponsavelFinanceiro:responsavel_financeiro(nome, cpf_cnpj, email, telefone, paciente_vinculado, Paciente:paciente_vinculado(cpf, email, telefone))), Sessao!inner(data, Paciente!inner(id, nome, apelido, cpf, documento, email, telefone))";
+  "id, valor_aplicado, carne_leao_gerado_em, recebimento, recibo_receita_saude, Recibo:ReciboReceitaSaude!recibo_receita_saude(status, ambiente), Recebimento!inner(data_recebimento, Cobranca(tipo_documento), ResponsavelFinanceiro:responsavel_financeiro(nome, cpf_cnpj, email, telefone, paciente_vinculado, Paciente:paciente_vinculado(cpf, email, telefone))), Sessao!inner(data, Paciente!inner(id, nome, apelido, cpf, documento, email, telefone))";
 
 // Recebimento de cobranca segue o documento dela; avulso, o cadastro do paciente.
 // O documento depende de duas tabelas, entao o filtro e feito aqui e nao na consulta.
@@ -83,6 +84,7 @@ export function resolverRecebimentoSessao(rs) {
     reciboId: comoNumero(rs.recibo_receita_saude),
     // null sem recibo, ou se o embed não veio (RLS): linhaOcupadaPorRecibo trata como presa.
     reciboStatus: rs.Recibo?.status ?? null,
+    reciboAmbiente: rs.Recibo?.ambiente ?? null,
     ...contatoDeQuemPaga({ responsavel, paciente, ehProprio }),
   };
 }
