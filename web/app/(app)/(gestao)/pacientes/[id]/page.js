@@ -400,6 +400,7 @@ export default async function PaginaDetalhePaciente({ params, searchParams }) {
           <div className="space-y-3">
             <h2 className="text-lg font-bold text-navy">Sessões sem cobrança</h2>
             <AgruparSessoesForm
+              key={mesAtivo ?? "todos"}
               pacienteId={pacienteId}
               sessoes={sessoesParaAgrupar}
               tipoDocumentoPadrao={tipoDocumentoDoPaciente(paciente.documento)}

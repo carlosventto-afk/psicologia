@@ -46,11 +46,14 @@ async function responsavel(nome, quem, vinculado = false) {
   falha(await admin.from("PacienteResponsavelFinanceiro").insert({ paciente: pac[quem], responsavel: id, owner: userId }));
   return id;
 }
-async function sessao(quem, data, valor) {
+async function sessao(quem, data, valor, realizada = false) {
   return falha(
     await admin
       .from("Sessao")
-      .insert({ owner: userId, paciente: pac[quem], data, horario: "10:00", duracao_min: 50, valor, status: "Marcada", Realizado: false })
+      .insert({
+        owner: userId, paciente: pac[quem], data, horario: "10:00", duracao_min: 50, valor,
+        status: realizada ? "Realizada" : "Marcada", Realizado: realizada,
+      })
       .select("id")
       .single(),
   ).id;
@@ -144,7 +147,7 @@ async function main() {
     await cobrar("Beta", [await sessao("Beta", "2026-10-06", 80)], respBeta, "2026-10");
     // Sem cobrança: caem fora de outubro.
     await sessao("Alfa", "2026-11-30", 70);
-    await sessao("Alfa", "2026-12-01", 80);
+    await sessao("Alfa", "2026-12-01", 80, true);
 
     const errosJs = [];
     const contexto = await browser.newContext({ viewport: { width: 1366, height: 900 } });
@@ -169,6 +172,14 @@ async function main() {
     const escolherMes = async (mes) => {
       await Promise.all([page.waitForResponse((r) => r.request().method() === "POST"), barra.fill(mes)]);
       await page.waitForLoadState("networkidle");
+    };
+    // Começa o cenário sem competência lembrada (o cookie vem do cenário anterior).
+    const semCompetencia = async (caminho) => {
+      await abrir(caminho);
+      if ((await verTodos.count()) === 1) {
+        await Promise.all([page.waitForResponse((r) => r.request().method() === "POST"), verTodos.click()]);
+        await page.waitForLoadState("networkidle");
+      }
     };
     const sessoesDaAba = async () => ((await texto()).match(/\d{4}-\d{2}-\d{2} \(/g) ?? []).length;
 
@@ -249,6 +260,38 @@ async function main() {
       await abrir("/cobrancas/nova");
       const esperado = valorMes(mesAnterior());
       ok("Nova cobrança volta ao mês anterior", (await barra.inputValue()) === esperado, `${await barra.inputValue()} vs ${esperado}`);
+    });
+
+    // Formulários guardam estado (seleção, marcadas por padrão); trocar o mês tem de
+    // recomeçá-los, senão sobram ids de sessões que saíram da lista.
+    await cenario("receber: trocar o mês limpa a seleção", async () => {
+      await abrir(`/pacientes/${alfaId}/receber`);
+      ok("sem mês, as 5 sessões em aberto", (await page.locator('input[name="sessao_id"]').count()) === 5);
+      await page.locator('input[name="sessao_id"]').first().check();
+      ok("a seleção aparece no total", (await texto()).includes("Total selecionado"));
+      await escolherMes("2026-11");
+      await ate(async () => (await page.locator('input[name="sessao_id"]').count()) === 2);
+      ok("a seleção de outro mês some", !(await texto()).includes("Total selecionado"), await texto());
+    });
+
+    await cenario("cobranças do paciente: trocar o mês remarca as realizadas", async () => {
+      await semCompetencia(`/pacientes/${alfaId}?aba=cobrancas`);
+      await escolherMes("2026-11");
+      await ate(async () => (await texto()).includes("30/11/2026"));
+      await escolherMes("2026-12");
+      const realizada = page.locator("label", { hasText: "01/12/2026" }).locator('input[type="checkbox"]');
+      ok("a realizada de dezembro vem marcada", (await ate(async () => (await realizada.count()) === 1)) && (await realizada.isChecked()));
+    });
+
+    await cenario("Filtrar mantém o mês vindo de um link", async () => {
+      await abrir("/cobrancas");
+      await escolherMes("2026-10");
+      await abrir("/cobrancas?mes=2026-11");
+      await page.selectOption('select[name="situacao"]', "aberta");
+      await page.getByRole("button", { name: "Filtrar" }).click();
+      await page.waitForLoadState("networkidle");
+      ok("a URL continua com o mês do link", new URL(page.url()).searchParams.get("mes") === "2026-11", page.url());
+      ok("lista só a cobrança de novembro", (await cobrancasNaLista()) === 1, String(await cobrancasNaLista()));
     });
 
     ok("nenhum erro de JavaScript na página", errosJs.length === 0, errosJs.join(" | "));

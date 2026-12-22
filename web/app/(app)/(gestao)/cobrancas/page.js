@@ -2,7 +2,7 @@ import Link from "next/link";
 import { listarCobrancas } from "@/lib/data/cobrancas";
 import { listarPacientesParaSelect } from "@/lib/data/pacientes";
 import { formatarMoeda } from "@/lib/formatar-moeda";
-import { resumoCompetencia, rotuloCompetencia } from "@/lib/cobranca";
+import { mesFiltroValido, resumoCompetencia, rotuloCompetencia } from "@/lib/cobranca";
 import { competenciaAtual } from "@/lib/competencia";
 import CompetenciaBar from "@/components/CompetenciaBar";
 import SituacaoCobrancaBadge, { ROTULOS_DOCUMENTO, dataBR } from "@/components/SituacaoCobrancaBadge";
@@ -30,6 +30,8 @@ export default async function PaginaCobrancas({ searchParams }) {
   const situacaoValida = SITUACOES.some((s) => s.valor && s.valor === situacao) ? situacao : "";
   const pacienteId = Number(paciente) || null;
   const mesAtivo = await competenciaAtual(mes);
+  // Mês que veio num link (?mes=): o "Filtrar" o repete, senão voltaria ao mês lembrado.
+  const mesDoLink = mes === "todos" || mesFiltroValido(mes) ? mes : null;
 
   const [cobrancas, pacientes] = await Promise.all([
     listarCobrancas({ situacao: situacaoValida || undefined, pacienteId: pacienteId ?? undefined, periodo: mesAtivo ?? undefined }),
@@ -69,6 +71,7 @@ export default async function PaginaCobrancas({ searchParams }) {
       />
 
       <form className="flex flex-col gap-3 sm:flex-row sm:items-center">
+        {mesDoLink && <input type="hidden" name="mes" value={mesDoLink} />}
         <select name="situacao" defaultValue={situacaoValida} aria-label="Situação" className="field mt-0 sm:max-w-48">
           {SITUACOES.map((s) => (
             <option key={s.valor} value={s.valor}>

@@ -40,6 +40,7 @@ export default async function PaginaReceberSessoesPaciente({ params, searchParam
         }
       />
       <RecebimentoLoteForm
+        key={mesAtivo ?? "todos"}
         action={acaoComId}
         sessoes={sessoesDoMes}
         textoVazio={
