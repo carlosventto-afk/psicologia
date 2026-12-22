@@ -359,18 +359,52 @@ export async function cancelarRecibo(supabase, cliente, reciboId, motivo) {
   return { ok: false, mensagem: resultado.mensagem, falha: resultado };
 }
 
+// Alguma linha de pagamento do recibo já entrou num arquivo do Carnê-Leão? Lança ErroDeBanco se
+// o banco falhar.
+async function haLinhaNoArquivo(supabase, reciboId) {
+  const { data, error } = await supabase
+    .from("RecebimentoSessao")
+    .select("id")
+    .eq("recibo_receita_saude", reciboId)
+    .not("carne_leao_gerado_em", "is", null)
+    .limit(1);
+  if (error) throw new ErroDeBanco("conferir as linhas do recibo", "RecebimentoSessao", error);
+  return (data?.length ?? 0) > 0;
+}
+
 // Erro corrigível (com erro_reenviavel) volta para a fila com o mesmo receipt_id. Devolve
-// true se voltou, false se o recibo já tinha mudado de estado; lança ErroDeBanco se o
-// banco falhar (não é "mudou de estado").
+// { ok: true } se voltou ou { ok: false, motivo } (texto em português para o profissional) se o
+// recibo mudou de estado ou foi recusado; lança ErroDeBanco se o banco falhar (não é "mudou de
+// estado").
 // `alertada_em` é zerado na MESMA gravação: numa segunda escrita, uma falha dela deixaria o
 // recibo na fila com o alerta antigo, e um novo erro dele nunca mais seria avisado.
-export function reenviarCorrigido(supabase, reciboId) {
-  return atualizarSe(
+// Recusa (recibo intacto) se uma linha dele já está marcada como incluída no arquivo do
+// Carnê-Leão: o recibo em erro nunca chegou à emissão final (só ela marca as linhas, no callback),
+// então a marca veio da exportação manual e reenviar declararia o mesmo pagamento duas vezes. A
+// conferência e a gravação são duas consultas: exportar o arquivo no intervalo entre elas (um
+// clique humano, milissegundos) ainda passaria; fechar isso pede uma função no banco.
+export async function reenviarCorrigido(supabase, reciboId) {
+  const mudou = { ok: false, motivo: "Este recibo mudou de estado (talvez já tenha sido reenviado). Atualize a página." };
+
+  if (await haLinhaNoArquivo(supabase, reciboId)) {
+    // Se o recibo já deixou de ser reenviável (o callback o emitiu e marcou as linhas), o que
+    // aconteceu foi a mudança de estado, não o arquivo.
+    const atual = await lerRecibo(supabase, reciboId);
+    if (atual?.status !== "erro" || atual.erro_reenviavel !== true) return mudou;
+    return {
+      ok: false,
+      motivo:
+        'Este pagamento já foi incluído no arquivo do Carnê-Leão; reenviar o recibo o declararia duas vezes. Se o arquivo ainda não foi entregue à Receita, desmarque o pagamento na tela do Carnê-Leão (botão "Desmarcar") e reenvie o recibo.',
+    };
+  }
+
+  const voltou = await atualizarSe(
     supabase,
     reciboId,
     { status: "erro", erro_reenviavel: true },
     { status: "fila", erro_codigo: null, erro_mensagem: null, erro_reenviavel: false, alertada_em: null },
   );
+  return voltou ? { ok: true } : mudou;
 }
 
 // "Emitir de novo": de um recibo em erro definitivo ou cancelado cria OUTRO recibo (id

@@ -142,7 +142,11 @@ function comFalhaNoVinculo(supabase) {
 function cenario({ linhas = [], recibos = [], emissor = {}, ambiente = "sandbox" } = {}) {
   const tabelas = {
     ReciboReceitaSaude: recibos,
-    RecebimentoSessao: linhas.map((l) => ({ id: l.pagamentoId, recibo_receita_saude: l.reciboId ?? null })),
+    RecebimentoSessao: linhas.map((l) => ({
+      id: l.pagamentoId,
+      recibo_receita_saude: l.reciboId ?? null,
+      carne_leao_gerado_em: l.jaGerado ?? null,
+    })),
     ReceitaSaudeEmissor: [emissorBase(emissor)],
   };
   const supabase = comIndiceParcial(criarFakeSupabase(tabelas, { autoId: { ReciboReceitaSaude: "id" } }));
@@ -601,7 +605,7 @@ test("reenviarCorrigido: erro reenviável volta para fila com o mesmo id e os er
   const c = cenario({
     recibos: [recibo({ id: 7, status: "erro", erro_reenviavel: true, erro_codigo: "31", erro_mensagem: "procuração", tentativas_envio: 1 })],
   });
-  assert.equal(await reenviarCorrigido(c.supabase, 7), true);
+  assert.deepEqual(await reenviarCorrigido(c.supabase, 7), { ok: true });
   const r = recibosDe(c)[0];
   assert.equal(r.id, 7);
   assert.equal(r.status, "fila");
@@ -616,7 +620,7 @@ test("reenviarCorrigido: zera alertada_em na MESMA gravação que devolve à fil
   const c = cenario({
     recibos: [recibo({ id: 7, status: "erro", erro_reenviavel: true, erro_codigo: "31", alertada_em: "2026-12-20T10:00:00.000Z" })],
   });
-  assert.equal(await reenviarCorrigido(c.supabase, 7), true);
+  assert.deepEqual(await reenviarCorrigido(c.supabase, 7), { ok: true });
 
   assert.equal(recibosDe(c)[0].status, "fila");
   assert.equal(recibosDe(c)[0].alertada_em, null);
@@ -627,7 +631,9 @@ test("reenviarCorrigido: zera alertada_em na MESMA gravação que devolve à fil
 test("reenviarCorrigido: quem perde a corrida (recibo já fora de erro) não mexe em alertada_em", async () => {
   const alertada = "2026-12-20T10:00:00.000Z";
   const c = cenario({ recibos: [recibo({ id: 7, status: "emitido", alertada_em: alertada })] });
-  assert.equal(await reenviarCorrigido(c.supabase, 7), false);
+  const r = await reenviarCorrigido(c.supabase, 7);
+  assert.equal(r.ok, false);
+  assert.match(r.motivo, /mudou de estado/);
   assert.equal(recibosDe(c)[0].alertada_em, alertada);
 });
 
@@ -640,8 +646,70 @@ test("reenviarCorrigido: só com erro reenviável", async () => {
   ];
   const c = cenario({ recibos: casos });
   const antes = structuredClone(recibosDe(c));
-  for (const id of [1, 2, 3, 4, 99]) assert.equal(await reenviarCorrigido(c.supabase, id), false, `id ${id}`);
+  for (const id of [1, 2, 3, 4, 99]) {
+    const r = await reenviarCorrigido(c.supabase, id);
+    assert.equal(r.ok, false, `id ${id}`);
+    assert.match(r.motivo, /mudou de estado/, `id ${id}`);
+  }
   assert.deepEqual(recibosDe(c), antes);
+});
+
+// Um recibo em erro nunca chegou à emissão final da Rebots (o callback só marca as linhas quando
+// emite com sucesso); se uma linha dele já está marcada, foi o arquivo do Carnê-Leão: reenviar
+// declararia o mesmo pagamento duas vezes (arquivo e Rebots).
+function cenarioDoArquivo({ marcadas = [1], reciboEmErro = {} } = {}) {
+  return cenario({
+    recibos: [recibo({ id: 7, status: "erro", erro_reenviavel: true, erro_codigo: "31", alertada_em: "2026-12-20T10:00:00.000Z", ...reciboEmErro })],
+    linhas: [
+      linha({ pagamentoId: 1, reciboId: 7, dataAtendimento: "2026-12-05", jaGerado: marcadas.includes(1) ? "2026-12-14T10:00:00.000Z" : null }),
+      linha({ pagamentoId: 2, reciboId: 7, dataAtendimento: "2026-12-12", jaGerado: marcadas.includes(2) ? "2026-12-14T10:00:00.000Z" : null }),
+    ],
+  });
+}
+
+test("reenviarCorrigido: recusa, sem tocar no recibo, quando uma linha dele já entrou no arquivo do Carnê-Leão", async () => {
+  for (const marcadas of [[1], [2], [1, 2]]) {
+    const c = cenarioDoArquivo({ marcadas });
+    const antes = structuredClone(recibosDe(c));
+    const operacoesAntes = c.supabase.operacoes.length;
+
+    const r = await reenviarCorrigido(c.supabase, 7);
+
+    assert.equal(r.ok, false, `marcadas ${marcadas}`);
+    assert.match(r.motivo, /já foi incluído no arquivo do Carnê-Leão/, `marcadas ${marcadas}`);
+    assert.match(r.motivo, /duas vezes/);
+    assert.match(r.motivo, /Desmarcar/);
+    assert.deepEqual(recibosDe(c), antes, "o recibo continua em erro, com o alerta e os erros de antes");
+    assert.equal(c.supabase.operacoes.length, operacoesAntes, "nenhuma escrita");
+  }
+});
+
+test("reenviarCorrigido: sem linha marcada no arquivo, reenvia normalmente", async () => {
+  const c = cenarioDoArquivo({ marcadas: [] });
+  assert.deepEqual(await reenviarCorrigido(c.supabase, 7), { ok: true });
+  assert.equal(recibosDe(c)[0].status, "fila");
+  assert.equal(recibosDe(c)[0].alertada_em, null);
+});
+
+test("reenviarCorrigido: só contam as linhas DESTE recibo (marca de linha de outro recibo não impede)", async () => {
+  const c = cenario({
+    recibos: [recibo({ id: 7, status: "erro", erro_reenviavel: true }), recibo({ id: 8, status: "emitido", recebimento: 11, paciente: 21 })],
+    linhas: [
+      linha({ pagamentoId: 1, reciboId: 7 }),
+      linha({ pagamentoId: 2, reciboId: 8, recebimentoId: 11, pacienteId: 21, jaGerado: "2026-12-14T10:00:00.000Z" }),
+    ],
+  });
+  assert.deepEqual(await reenviarCorrigido(c.supabase, 7), { ok: true });
+  assert.equal(recibosDe(c)[0].status, "fila");
+});
+
+test("reenviarCorrigido: recibo que o callback já emitiu (e marcou as linhas) é 'mudou de estado', não 'já no arquivo'", async () => {
+  const c = cenarioDoArquivo({ reciboEmErro: { status: "emitido", erro_reenviavel: false } });
+  const r = await reenviarCorrigido(c.supabase, 7);
+  assert.equal(r.ok, false);
+  assert.match(r.motivo, /mudou de estado/);
+  assert.doesNotMatch(r.motivo, /Carnê-Leão/);
+  assert.equal(recibosDe(c)[0].status, "emitido");
 });
 
 // ------------------------------------------------------------------ emitirDeNovo (R13)
@@ -1007,6 +1075,22 @@ test("reenviarCorrigido: erro de banco lança (não vira 'mudou de estado')", as
     },
   );
   assert.equal(recibosDe(c)[0].status, "erro");
+});
+
+test("reenviarCorrigido: erro de banco ao conferir as linhas lança (não vira 'já no arquivo' nem 'mudou de estado') e nada é gravado", async () => {
+  const c = cenarioDoArquivo({ marcadas: [] });
+  const supabase = comFalhaDeBanco(c.supabase, { tabela: "RecebimentoSessao", op: "select" });
+  const antes = structuredClone(recibosDe(c));
+
+  await assert.rejects(
+    () => reenviarCorrigido(supabase, 7),
+    (erro) => {
+      assert.match(erro.message, /XX000/);
+      assert.doesNotMatch(erro.message, new RegExp(MENSAGEM_DO_BANCO));
+      return true;
+    },
+  );
+  assert.deepEqual(recibosDe(c), antes);
 });
 
 test("emitirDeNovo: erro de banco ao ler o recibo antigo pede para tentar de novo (não 'não encontrado') e registra", async (t) => {

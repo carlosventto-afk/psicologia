@@ -502,9 +502,10 @@ export async function reenviarCorrigidoAcao(reciboId) {
     const problema = problemaDoEmissor(ctx.emissor, ambiente);
     if (problema) return { error: problema };
 
-    if (!(await reenviarCorrigido(ctx.admin, recibo.id))) {
-      return { error: "Este recibo mudou de estado (talvez já tenha sido reenviado). Atualize a página." };
-    }
+    // Recusa com texto próprio: o recibo mudou de estado, ou uma linha dele já está no arquivo do
+    // Carnê-Leão (reenviar declararia o pagamento duas vezes).
+    const reenvio = await reenviarCorrigido(ctx.admin, recibo.id);
+    if (!reenvio.ok) return { error: reenvio.motivo };
 
     return { mensagem: textoDoEnvio(await tentarEnviar(ctx.admin, cliente, recibo.id)) };
   });
