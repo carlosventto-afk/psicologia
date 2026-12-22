@@ -5,7 +5,8 @@
 // Chama registrarCallback({ url: APP_BASE_URL + "/api/receita-saude/callback", token }) do
 // cliente do app. Cada ambiente da Rebots (sandbox e produção) tem o SEU callback, para a mesma
 // rota, com o SEU token: é o token que chega no cabeçalho que diz ao app de qual ambiente veio
-// a chamada. Pode ser repetido sem risco (registra de novo o mesmo endereço e token).
+// a chamada. Deve ser seguro repetir (registra de novo o mesmo endereço e token), mas o comportamento
+// de `POST /endpoint` ao repetir ainda não foi confirmado (CONFERIR a do smoke).
 //
 // Variáveis de ambiente (nenhum valor é impresso):
 //   REBOTS_API_URL, REBOTS_IDENTIFICADOR, REBOTS_MASTER_KEY   a API do ambiente pedido
@@ -84,7 +85,9 @@ async function principal() {
     return;
   }
   console.log(`OK: callback do ${ambiente} registrado.`);
-  console.log("Este comando é idempotente: pode ser repetido sem risco (registra de novo o mesmo endereço e token).");
+  console.log(
+    "Deve ser seguro repetir este comando, mas o comportamento do POST /endpoint ao repetir ainda não foi confirmado (CONFERIR a): depois de repetir, confira que o callback continua chegando.",
+  );
   console.log(`Confira que o app publicado tem ${nomeDoToken} com o MESMO valor usado aqui, senão o callback será recusado (401).`);
 }
 
