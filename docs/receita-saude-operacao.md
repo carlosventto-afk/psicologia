@@ -54,12 +54,13 @@ Ordem importa. Faça cada passo e só então o seguinte.
 3. **Deploy do app** (como nos demais).
 4. **Registrar o callback do sandbox** (com as variáveis `REBOTS_*`, `REBOTS_CALLBACK_TOKEN_SANDBOX`, `APP_BASE_URL` e as duas do Supabase no terminal):
    `node scripts/receita-saude-registrar-callback.mjs sandbox`
-   O script recusa se o ambiente pedido não for o de `REBOTS_API_URL`, e pode ser repetido sem risco.
+   O script recusa se o ambiente pedido não for o de `REBOTS_API_URL`. Repetir o registro deve ser seguro (o script foi escrito para isso), mas o comportamento de `POST /endpoint` repetido ainda não foi confirmado na Rebots (a linha `CONFERIR (a)` do smoke só confirma que o corpo foi aceito). Se repetir, confira depois que o callback continua chegando.
 5. **Criar o workflow do n8n** (varredura de hora em hora): com `N8N_BASE_URL`, `N8N_API_KEY`, `APP_BASE_URL` e `RECEITA_SAUDE_CRON_SECRET` no terminal,
    `node scripts/n8n-receita-saude-processar/01-workflow.mjs`
 6. **Rodar o smoke** (dados fictícios, contra o sandbox real e o app publicado; no terminal: `REBOTS_API_URL` do sandbox, `REBOTS_IDENTIFICADOR`, `REBOTS_MASTER_KEY`, `APP_BASE_URL` e as duas do Supabase; ele recusa se a API não for a do sandbox):
    `node scripts/smoke_receita_saude_sandbox.mjs`
    Precisa terminar em `SMOKE OK`. Ele cria um usuário e um recibo de teste, emite, espera o callback, cancela, confere o consumo e **apaga o que criou** (inclusive faz o reset do sandbox). Rode **antes** do ensaio pela interface: o reset apaga também os emissores de sandbox criados pelas telas.
+   Evite rodar na virada da hora: o recibo de teste fica cerca de 2 minutos em `processando` e a varredura horária pode tocá-lo.
    As linhas `CONFERIR` do final dizem se cada suposição se confirmou (formato do cadastro do callback, `enable` repetido do mesmo emissor, o select do Carnê-Leão no banco real, sandbox fora dos totais de produção, formato do reset). Qualquer uma que diga o contrário vira correção antes de seguir.
 7. **Ensaio pela interface**, com a sua conta de teste marcada como `liberado` (em `/admin/receita-saude`): ativar o emissor, registrar o recebimento de um paciente fictício com documento "recibo", ver o recibo emitido (faixa "SANDBOX: sem validade fiscal"), cancelar, e conferir que **nada** chegou ao paciente nem ao profissional e que o consumo de produção continua zerado.
 
@@ -125,4 +126,4 @@ Outros sintomas:
 - **Termo em rascunho**: o texto do termo de autorização e do passo a passo (`web/lib/receita-saude/termo.js`) é um rascunho e precisa ser revisado pelo dono antes da etapa 2.
 - **`TERMO_VERSAO`** (`web/lib/receita-saude/constantes.js`): se o sentido do termo mudar, subir a versão; quem aceitou a anterior precisa aceitar de novo.
 - **Respostas da Rebots** (seção 1): 255 = Psicólogo, procuração ao CNPJ, callback com erro cobrado ou não, piso de 10 emissores, liberação da rota de emissão.
-- **Fatos a confirmar no sandbox real** (linhas `CONFERIR` do smoke): corpo aceito por `POST /endpoint`, `enable` repetido do mesmo emissor, o select do Carnê-Leão com o recibo embutido, sandbox fora dos totais de produção, formato do `DELETE /sandbox/reset`.
+- **Fatos a confirmar no sandbox real** (linhas `CONFERIR` do smoke): corpo aceito por `POST /endpoint` (e o que ele faz quando repetido), `enable` repetido do mesmo emissor, o select do Carnê-Leão com o recibo embutido, sandbox fora dos totais de produção, formato do `DELETE /sandbox/reset`.
