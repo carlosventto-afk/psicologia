@@ -13,6 +13,7 @@
 // Imports relativos, para rodar sob `node --test` sem o alias "@/".
 
 import { createHash, timingSafeEqual } from "node:crypto";
+import { PDF_TAMANHO_MAXIMO_BYTES, PDF_TIMEOUT_MS } from "./constantes.js";
 import { interpretarStatusMessage } from "./erros.js";
 
 const RECIBOS = "ReciboReceitaSaude";
@@ -24,7 +25,6 @@ const LINHAS_DE_PAGAMENTO = "RecebimentoSessao";
 // recibo volta para `fila` mesmo que a Rebots já tenha recebido o pedido: o callback de
 // emissão vale nos dois estados.
 const ORIGENS = { issue: ["processando", "fila"], cancel: ["cancelando"] };
-const TIMEOUT_DOWNLOAD_MS = 15000;
 
 // ------------------------------------------------------------------ autenticação
 
@@ -68,32 +68,217 @@ export function identificarAmbienteDoToken(headerAuthorization, env = process.en
 }
 
 // ------------------------------------------------------------------ download do PDF
+//
+// A URL do PDF (`file_url`) vem do corpo de uma requisição autenticada só pelo token do
+// callback, e o servidor a busca. Por isso o download é endurecido contra SSRF e abuso de
+// recurso: só https para nome de host público (nunca IP literal nem nome interno), sem
+// credenciais nem porta fora do padrão, sem seguir redirecionamento, com timeout, teto de
+// tamanho (conferido também enquanto lê, sem confiar no Content-Length) e só aceita o que
+// começa com os bytes de um PDF. Resolução de DNS para IP interno (rebinding) não é
+// tratada aqui: exigiria um resolvedor próprio.
+
+const ASSINATURA_PDF = "%PDF-";
+const SUFIXOS_INTERNOS = [".localhost", ".local", ".internal", ".lan"];
+
+const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
+// 0/8, 10/8, 100.64/10 (CGNAT), 127/8, 169.254/16 (link-local e metadata de nuvem),
+// 172.16/12 e 192.168/16.
+function ipv4Reservado([a, b]) {
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168)
+  );
+}
+
+// IPv6 em 8 grupos de 16 bits (aceita "::", colchetes e IPv4 embutido no fim), ou null.
+function gruposIpv6(texto) {
+  let t = texto.replace(/^\[|\]$/g, "").toLowerCase();
+  const zona = t.indexOf("%");
+  if (zona >= 0) t = t.slice(0, zona);
+  const embutido = /^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/.exec(t);
+  if (embutido) {
+    const o = embutido[2].split(".").map(Number);
+    if (o.some((n) => n > 255)) return null;
+    t = `${embutido[1]}${((o[0] << 8) | o[1]).toString(16)}:${((o[2] << 8) | o[3]).toString(16)}`;
+  }
+  const partes = t.split("::");
+  if (partes.length > 2) return null;
+  const cabeca = partes[0] === "" ? [] : partes[0].split(":");
+  const cauda = partes.length === 2 && partes[1] !== "" ? partes[1].split(":") : [];
+  let todos;
+  if (partes.length === 1) {
+    if (cabeca.length !== 8) return null;
+    todos = cabeca;
+  } else {
+    if (cabeca.length + cauda.length > 7) return null;
+    todos = [...cabeca, ...Array(8 - cabeca.length - cauda.length).fill("0"), ...cauda];
+  }
+  const grupos = todos.map((g) => (/^[0-9a-f]{1,4}$/.test(g) ? parseInt(g, 16) : Number.NaN));
+  return grupos.some(Number.isNaN) ? null : grupos;
+}
+
+function ipv6Reservado(grupos) {
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = grupos;
+  const zerosAte4 = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0;
+  const v4Embutido = () => ipv4Reservado([g6 >> 8, g6 & 0xff]);
+  if (zerosAte4 && g5 === 0 && g6 === 0 && (g7 === 0 || g7 === 1)) return true; // :: e ::1
+  if ((g0 & 0xfe00) === 0xfc00) return true; // fc00::/7 (endereços locais únicos)
+  if ((g0 & 0xffc0) === 0xfe80) return true; // fe80::/10 (link-local)
+  if (zerosAte4 && (g5 === 0xffff || g5 === 0)) return v4Embutido(); // ::ffff:a.b.c.d e ::a.b.c.d
+  if (g0 === 0x64 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) return v4Embutido(); // NAT64
+  return false;
+}
 
 /**
- * Baixa o PDF do recibo e o devolve em base64. Lança se a URL for inválida, se a resposta
- * não for 2xx ou se o conteúdo não começar com `%PDF` (uma página de erro não pode virar PDF).
- * @param {string} url
- * @param {{ fetchImpl?: typeof fetch, timeoutMs?: number }} [opcoes]
- * @returns {Promise<string>}
+ * `true` se `host` é um IP (IPv4 pontuado ou IPv6, com ou sem colchetes) privado, de
+ * loopback, link-local, CGNAT, de metadata de nuvem ou "não especificado". Nome de host
+ * (ou texto que não é IP) devolve `false`.
+ * @param {string} host
+ * @returns {boolean}
  */
-export async function baixarPdfDaRebots(url, { fetchImpl = fetch, timeoutMs = TIMEOUT_DOWNLOAD_MS } = {}) {
+export function ipPrivadoOuReservado(host) {
+  const texto = String(host ?? "").trim();
+  const v4 = IPV4.exec(texto);
+  if (v4) return ipv4Reservado(v4.slice(1).map(Number));
+  if (texto.includes(":")) {
+    const grupos = gruposIpv6(texto);
+    return grupos !== null && ipv6Reservado(grupos);
+  }
+  return false;
+}
+
+/**
+ * Confere se a URL do PDF pode ser baixada. O motivo da recusa nunca traz a URL (ela pode
+ * carregar uma assinatura que expira), no máximo o host.
+ * @param {unknown} url
+ * @returns {{ ok: true, motivo: null, url: string, host: string } | { ok: false, motivo: string, host: string|null }}
+ */
+export function validarUrlDoPdf(url) {
+  const recusar = (motivo, host = null) => ({ ok: false, motivo, host });
+  if (typeof url !== "string" || url.trim() === "") return recusar("URL do PDF ausente ou inválida.");
+
   let destino;
   try {
-    destino = new URL(url);
+    destino = new URL(url.trim());
   } catch {
-    throw new Error("URL do PDF inválida.");
+    return recusar("URL do PDF inválida.");
   }
-  if (destino.protocol !== "https:" && destino.protocol !== "http:") {
-    throw new Error("URL do PDF inválida: só http e https são aceitos.");
+  // `new URL` já normaliza as formas decimal, hexadecimal e octal de IPv4 para a pontuada.
+  const host = destino.hostname.toLowerCase().replace(/\.$/, "");
+  const recusarHost = (motivo) => recusar(motivo, host || null);
+
+  if (destino.protocol !== "https:") return recusarHost("só URLs https são aceitas.");
+  if (destino.username !== "" || destino.password !== "") return recusarHost("URL com credenciais não é aceita.");
+  if (destino.port !== "") return recusarHost("porta diferente da padrão do https não é aceita.");
+
+  if (host.startsWith("[")) return recusarHost("o host é um endereço IP (só nomes de host são aceitos).");
+  if (IPV4.test(host)) {
+    return recusarHost(
+      ipPrivadoOuReservado(host)
+        ? "o host é um endereço IP privado ou reservado."
+        : "o host é um endereço IP (só nomes de host são aceitos).",
+    );
+  }
+  if (host === "localhost" || SUFIXOS_INTERNOS.some((sufixo) => host.endsWith(sufixo))) {
+    return recusarHost("host interno não é aceito.");
+  }
+  if (!host.includes(".")) return recusarHost("host sem domínio (nome interno) não é aceito.");
+
+  return { ok: true, motivo: null, url: destino.href, host };
+}
+
+// Mensagem de erro sem URLs: uma URL assinada que aparecesse nela iria parar nos logs.
+const semUrl = (texto) => String(texto ?? "").replace(/https?:\/\/[^\s"'<>)]+/gi, "[url omitida]");
+
+async function descartarCorpo(resposta) {
+  try {
+    await resposta.body?.cancel();
+  } catch {
+    // o corpo já estava fechado ou com erro: nada a liberar
+  }
+}
+
+const ehPdf = (bytes) => bytes.length >= ASSINATURA_PDF.length && bytes.subarray(0, ASSINATURA_PDF.length).toString("latin1") === ASSINATURA_PDF;
+
+// Lê o corpo contando os bytes: passou do teto, corta o download. Confere a assinatura do
+// PDF assim que chegam os primeiros bytes, para não baixar um arquivo que não é PDF.
+async function lerCorpoLimitado(resposta, maximo, recusar) {
+  if (!resposta.body) {
+    const tudo = Buffer.from(await resposta.arrayBuffer());
+    if (tudo.length > maximo) throw recusar(`arquivo maior que o limite de ${maximo} bytes.`);
+    return tudo;
+  }
+  const leitor = resposta.body.getReader();
+  const pedacos = [];
+  let total = 0;
+  let assinaturaConferida = false;
+  try {
+    for (;;) {
+      const { done, value } = await leitor.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maximo) throw recusar(`arquivo maior que o limite de ${maximo} bytes.`);
+      pedacos.push(value);
+      if (!assinaturaConferida && total >= ASSINATURA_PDF.length) {
+        assinaturaConferida = true;
+        if (!ehPdf(Buffer.concat(pedacos))) throw recusar("o arquivo baixado não é um PDF.");
+      }
+    }
+  } catch (erro) {
+    await leitor.cancel().catch(() => {});
+    throw erro;
+  }
+  return Buffer.concat(pedacos);
+}
+
+/**
+ * Baixa o PDF do recibo e o devolve em base64. Lança se a URL não passar por
+ * `validarUrlDoPdf`, se a resposta não for 2xx (redirecionamento inclusive: não é seguido),
+ * se passar do tamanho máximo ou se o conteúdo não começar com `%PDF-` (uma página de erro
+ * não pode virar PDF). As mensagens citam só o host, nunca a URL inteira.
+ * @param {string} url
+ * @param {{ fetchImpl?: typeof fetch, timeoutMs?: number, tamanhoMaximo?: number }} [opcoes]
+ * @returns {Promise<string>}
+ */
+export async function baixarPdfDaRebots(
+  url,
+  { fetchImpl = fetch, timeoutMs = PDF_TIMEOUT_MS, tamanhoMaximo = PDF_TAMANHO_MAXIMO_BYTES } = {},
+) {
+  const validacao = validarUrlDoPdf(url);
+  if (!validacao.ok) {
+    throw new Error(
+      validacao.host ? `URL do PDF recusada (host ${validacao.host}): ${validacao.motivo}` : `URL do PDF recusada: ${validacao.motivo}`,
+    );
+  }
+  const { host } = validacao;
+  const recusar = (motivo) => new Error(`Download do PDF recusado (host ${host}): ${motivo}`);
+
+  let resposta;
+  try {
+    resposta = await fetchImpl(validacao.url, { redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
+  } catch (erro) {
+    const detalhe = [erro?.message, erro?.cause?.message ?? erro?.cause?.code].filter(Boolean).join(": ");
+    throw new Error(`Download do PDF falhou (host ${host}): ${semUrl(detalhe) || "erro de rede"}`);
   }
 
-  const resposta = await fetchImpl(destino.href, { signal: AbortSignal.timeout(timeoutMs) });
-  if (!resposta.ok) throw new Error(`Download do PDF falhou: HTTP ${resposta.status}.`);
-
-  const bytes = Buffer.from(await resposta.arrayBuffer());
-  if (bytes.length < 4 || bytes.subarray(0, 4).toString("latin1") !== "%PDF") {
-    throw new Error("O arquivo baixado não é um PDF.");
+  if (!resposta.ok) {
+    await descartarCorpo(resposta);
+    throw new Error(`Download do PDF falhou (host ${host}): HTTP ${resposta.status}.`);
   }
+  const declarado = Number(resposta.headers.get("content-length"));
+  if (Number.isFinite(declarado) && declarado > tamanhoMaximo) {
+    await descartarCorpo(resposta);
+    throw recusar(`arquivo maior que o limite de ${tamanhoMaximo} bytes.`);
+  }
+
+  const bytes = await lerCorpoLimitado(resposta, tamanhoMaximo, recusar);
+  if (!ehPdf(bytes)) throw recusar("o arquivo baixado não é um PDF.");
   return bytes.toString("base64");
 }
 

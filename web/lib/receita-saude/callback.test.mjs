@@ -2,7 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { criarFakeSupabase } from "./_fake-supabase.mjs";
 import { interpretarStatusMessage } from "./erros.js";
-import { baixarPdfDaRebots, identificarAmbienteDoToken, tratarCallback } from "./callback.js";
+import {
+  baixarPdfDaRebots,
+  identificarAmbienteDoToken,
+  ipPrivadoOuReservado,
+  tratarCallback,
+  validarUrlDoPdf,
+} from "./callback.js";
+import { PDF_TAMANHO_MAXIMO_BYTES, PDF_TIMEOUT_MS } from "./constantes.js";
 
 // Dados fictícios (o repositório é público): tokens, CPFs e URLs inventados.
 const OWNER = "11111111-1111-4111-8111-111111111111";
@@ -954,6 +961,12 @@ test("baixarPdfDaRebots: devolve o PDF em base64 e usa timeout de 15 s", async (
   assert.equal(chamadas[0].url, URL_PDF);
   assert.ok(chamadas[0].opcoes.signal instanceof AbortSignal);
   assert.equal(chamadas[0].opcoes.signal.aborted, false);
+  assert.equal(chamadas[0].opcoes.redirect, "error", "não segue redirecionamento (anti-SSRF)");
+});
+
+test("as constantes do download: 15 s de timeout e 10 MB de teto", () => {
+  assert.equal(PDF_TIMEOUT_MS, 15_000);
+  assert.equal(PDF_TAMANHO_MAXIMO_BYTES, 10 * 1024 * 1024);
 });
 
 test("baixarPdfDaRebots: resposta que não é ok lança", async () => {
@@ -977,14 +990,366 @@ test("baixarPdfDaRebots: falha de rede ou timeout do fetch propaga o erro", asyn
   await assert.rejects(() => baixarPdfDaRebots(URL_PDF, { fetchImpl }), /rede caiu/);
 });
 
-test("baixarPdfDaRebots: URL inválida ou que não é http(s) lança sem chamar o fetch", async () => {
+test("baixarPdfDaRebots: URL inválida ou que não é https lança sem chamar o fetch", async () => {
   let chamou = false;
   const fetchImpl = async () => {
     chamou = true;
     return respostaPdf();
   };
-  for (const url of ["não é url", "file:///etc/passwd", "ftp://rebots.example.com/a.pdf", "", null, undefined]) {
+  for (const url of [
+    "não é url",
+    "file:///etc/passwd",
+    "ftp://rebots.example.com/a.pdf",
+    "http://rebots.example.com/a.pdf",
+    "https://127.0.0.1/a.pdf",
+    "",
+    null,
+    undefined,
+  ]) {
     await assert.rejects(() => baixarPdfDaRebots(url, { fetchImpl }), /URL/, String(url));
   }
   assert.equal(chamou, false);
+});
+
+// ------------------------------------------------------------------ validarUrlDoPdf (SSRF)
+
+test("validarUrlDoPdf: aceita uma URL https comum, com query de assinatura", () => {
+  for (const url of [
+    "https://files.example.com/x.pdf?sig=abc",
+    "https://rebots.example.com/arquivos/recibo-1.pdf",
+    "https://files.example.com:443/x.pdf",
+    "https://bucket.s3.sa-east-1.amazonaws.com/a/b.pdf?X-Amz-Signature=abc&X-Amz-Expires=300",
+    "  https://files.example.com/x.pdf  ",
+    "https://xn--exemplo-2za.com.br/x.pdf",
+  ]) {
+    const r = validarUrlDoPdf(url);
+    assert.equal(r.ok, true, `${url}: ${r.motivo}`);
+    assert.ok(r.url.startsWith("https://"));
+    assert.ok(r.host.length > 0);
+  }
+  assert.equal(validarUrlDoPdf("https://Files.Example.com/x.pdf").host, "files.example.com");
+});
+
+test("validarUrlDoPdf: recusa o que não é https", () => {
+  for (const url of [
+    "http://files.example.com/x.pdf",
+    "file:///etc/passwd",
+    "data:application/pdf;base64,JVBERi0=",
+    "ftp://files.example.com/x.pdf",
+    "javascript:alert(1)",
+    "gopher://files.example.com/",
+    "ws://files.example.com/",
+  ]) {
+    const r = validarUrlDoPdf(url);
+    assert.equal(r.ok, false, url);
+    assert.match(r.motivo, /https/, url);
+  }
+});
+
+test("validarUrlDoPdf: recusa texto que não é URL, vazio ou de outro tipo", () => {
+  for (const url of ["não é url", "", "   ", "files.example.com/x.pdf", "//files.example.com/x.pdf", null, undefined, 42, {}]) {
+    const r = validarUrlDoPdf(url);
+    assert.equal(r.ok, false, String(url));
+    assert.ok(r.motivo.length > 0);
+  }
+});
+
+test("validarUrlDoPdf: recusa credenciais na URL", () => {
+  for (const url of [
+    "https://usuario:senha@files.example.com/x.pdf",
+    "https://usuario@files.example.com/x.pdf",
+    "https://:senha@files.example.com/x.pdf",
+  ]) {
+    const r = validarUrlDoPdf(url);
+    assert.equal(r.ok, false, url);
+    assert.match(r.motivo, /credenciais/, url);
+  }
+});
+
+test("validarUrlDoPdf: recusa porta que não seja a padrão do https", () => {
+  for (const url of [
+    "https://files.example.com:8443/x.pdf",
+    "https://files.example.com:80/x.pdf",
+    "https://files.example.com:22/x.pdf",
+    "https://files.example.com:6379/",
+  ]) {
+    const r = validarUrlDoPdf(url);
+    assert.equal(r.ok, false, url);
+    assert.match(r.motivo, /porta/, url);
+  }
+});
+
+test("validarUrlDoPdf: recusa host que é IP literal, em qualquer forma (decimal, hex, octal, abreviada, IPv6)", () => {
+  for (const url of [
+    "https://127.0.0.1/x.pdf",
+    "https://8.8.8.8/x.pdf",
+    "https://169.254.169.254/latest/meta-data/",
+    "https://10.0.0.5/x.pdf",
+    "https://172.16.0.1/x.pdf",
+    "https://172.31.255.255/x.pdf",
+    "https://192.168.1.1/x.pdf",
+    "https://100.64.0.1/x.pdf",
+    "https://0.0.0.0/x.pdf",
+    "https://2130706433/x.pdf", // 127.0.0.1 em decimal
+    "https://0x7f000001/x.pdf", // hex
+    "https://0x7f.0.0.1/x.pdf",
+    "https://0177.0.0.1/x.pdf", // octal
+    "https://017700000001/x.pdf",
+    "https://127.1/x.pdf", // abreviado
+    "https://3232235777/x.pdf", // 192.168.1.1 em decimal
+    "https://[::1]/x.pdf",
+    "https://[::]/x.pdf",
+    "https://[fe80::1]/x.pdf",
+    "https://[fc00::1]/x.pdf",
+    "https://[fd12:3456::1]/x.pdf",
+    "https://[::ffff:127.0.0.1]/x.pdf",
+    "https://[::ffff:10.0.0.1]/x.pdf",
+    "https://[::ffff:169.254.169.254]/x.pdf",
+    "https://[2001:db8::1]/x.pdf", // mesmo um IPv6 público: só aceitamos nome de host
+  ]) {
+    const r = validarUrlDoPdf(url);
+    assert.equal(r.ok, false, url);
+    assert.match(r.motivo, /IP/, url);
+  }
+});
+
+test("validarUrlDoPdf: recusa localhost, sufixos internos e host sem ponto", () => {
+  for (const url of [
+    "https://localhost/x.pdf",
+    "https://LOCALHOST/x.pdf",
+    "https://localhost./x.pdf",
+    "https://app.localhost/x.pdf",
+    "https://impressora.local/x.pdf",
+    "https://metadata.google.internal/computeMetadata/v1/",
+    "https://servico.internal/x.pdf",
+    "https://nas.lan/x.pdf",
+    "https://intranet/x.pdf",
+    "https://servidor-interno/x.pdf",
+    "https://redis/x.pdf",
+  ]) {
+    const r = validarUrlDoPdf(url);
+    assert.equal(r.ok, false, url);
+    assert.match(r.motivo, /host/i, url);
+  }
+});
+
+test("validarUrlDoPdf: o motivo nunca traz a URL inteira (query, caminho), só o host", () => {
+  const url = "https://127.0.0.1/segredo/recibo.pdf?assinatura=SEGREDO-DA-ASSINATURA";
+  const r = validarUrlDoPdf(url);
+  assert.equal(r.ok, false);
+  assert.doesNotMatch(r.motivo, /SEGREDO|assinatura|recibo\.pdf/);
+});
+
+test("ipPrivadoOuReservado: intervalos privados, de loopback, link-local, CGNAT, metadata e 0/8", () => {
+  const reservados = [
+    "0.0.0.0", "0.1.2.3", "10.0.0.1", "10.255.255.255", "127.0.0.1", "127.255.255.254",
+    "169.254.0.1", "169.254.169.254", "172.16.0.1", "172.31.255.255", "192.168.0.1", "192.168.255.255",
+    "100.64.0.1", "100.127.255.255",
+    "::1", "[::1]", "::", "fc00::1", "fdff::1", "fe80::1", "febf::1", "::ffff:7f00:1", "::ffff:127.0.0.1", "[::ffff:a00:1]",
+  ];
+  for (const ip of reservados) assert.equal(ipPrivadoOuReservado(ip), true, ip);
+
+  const publicos = [
+    "8.8.8.8", "1.1.1.1", "172.15.255.255", "172.32.0.1", "100.63.255.255", "100.128.0.1",
+    "169.253.0.1", "192.167.0.1", "11.0.0.1", "126.255.255.255", "128.0.0.1",
+    "2001:db8::1", "2606:4700::1111", "::ffff:808:808", "fbff::1", "fec0::1",
+  ];
+  for (const ip of publicos) assert.equal(ipPrivadoOuReservado(ip), false, ip);
+
+  assert.equal(ipPrivadoOuReservado("files.example.com"), false, "nome de host não é IP");
+});
+
+// ------------------------------------------------------------------ baixarPdfDaRebots: SSRF, tamanho e conteúdo
+
+const URL_ASSINADA = "https://files.example.com/recibos/1.pdf?sig=SEGREDO-EXPIRAVEL-123";
+
+// Corpo em pedaços; `estado` mostra quantos foram lidos e se o leitor cancelou o fluxo.
+function corpoEmPedacos({ pedacos, tamanho, prefixo = "%PDF-1.7 " }) {
+  const estado = { lidos: 0, cancelado: false };
+  const corpo = new ReadableStream({
+    pull(controle) {
+      if (estado.lidos >= pedacos) {
+        controle.close();
+        return;
+      }
+      const bytes = Buffer.alloc(tamanho, 0x41);
+      if (estado.lidos === 0) Buffer.from(prefixo).copy(bytes);
+      estado.lidos += 1;
+      controle.enqueue(new Uint8Array(bytes));
+    },
+    cancel() {
+      estado.cancelado = true;
+    },
+  });
+  return { corpo, estado };
+}
+
+test("baixarPdfDaRebots: Content-Length acima do teto recusa sem ler o corpo", async () => {
+  let lido = false;
+  // highWaterMark 0: o stream só puxa dado quando alguém lê (o padrão pré-carrega um pedaço).
+  const corpo = new ReadableStream(
+    {
+      pull() {
+        lido = true;
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const fetchImpl = async () =>
+    new Response(corpo, { status: 200, headers: { "content-length": String(PDF_TAMANHO_MAXIMO_BYTES + 1) } });
+
+  await assert.rejects(
+    () => baixarPdfDaRebots(URL_ASSINADA, { fetchImpl }),
+    (erro) => {
+      assert.match(erro.message, /grande|tamanho|limite/i);
+      assert.doesNotMatch(erro.message, /SEGREDO-EXPIRAVEL/);
+      return true;
+    },
+  );
+  assert.equal(lido, false, "nem começou a ler o corpo");
+});
+
+test("baixarPdfDaRebots: corpo que passa do teto durante a leitura é cortado, mesmo sem Content-Length ou com um que mente", async () => {
+  for (const headers of [{}, { "content-length": "100" }]) {
+    const { corpo, estado } = corpoEmPedacos({ pedacos: 1000, tamanho: 512 });
+    const fetchImpl = async () => new Response(corpo, { status: 200, headers });
+
+    await assert.rejects(() => baixarPdfDaRebots(URL_PDF, { fetchImpl, tamanhoMaximo: 2000 }), /grande|tamanho|limite/i);
+
+    assert.equal(estado.cancelado, true, "cancelou o download");
+    assert.ok(estado.lidos < 10, `parou cedo (leu ${estado.lidos} pedaços de 1000)`);
+  }
+});
+
+test("baixarPdfDaRebots: PDF exatamente no teto passa; um byte acima não", async () => {
+  const exato = "%PDF-1.7 " + "A".repeat(991); // 1000 bytes
+  assert.equal(exato.length, 1000);
+  const base64 = await baixarPdfDaRebots(URL_PDF, { fetchImpl: async () => respostaPdf(exato), tamanhoMaximo: 1000 });
+  assert.equal(base64, Buffer.from(exato).toString("base64"));
+
+  await assert.rejects(
+    () => baixarPdfDaRebots(URL_PDF, { fetchImpl: async () => respostaPdf(exato + "A"), tamanhoMaximo: 1000 }),
+    /grande|tamanho|limite/i,
+  );
+});
+
+test("baixarPdfDaRebots: PDF multipedaço legítimo é remontado inteiro", async () => {
+  const { corpo } = corpoEmPedacos({ pedacos: 5, tamanho: 100 });
+  const base64 = await baixarPdfDaRebots(URL_PDF, { fetchImpl: async () => new Response(corpo, { status: 200 }) });
+  const bytes = Buffer.from(base64, "base64");
+  assert.equal(bytes.length, 500);
+  assert.equal(bytes.subarray(0, 5).toString("latin1"), "%PDF-");
+});
+
+test("baixarPdfDaRebots: redirecionamento não é seguido (o fetch recebe redirect error e a falha não vaza a URL)", async () => {
+  let opcoesRecebidas;
+  const fetchImpl = async (url, opcoes) => {
+    opcoesRecebidas = opcoes;
+    // O que o undici faz com redirect: "error".
+    throw new TypeError(`fetch failed: unexpected redirect ${url}`, { cause: new Error("unexpected redirect") });
+  };
+
+  await assert.rejects(
+    () => baixarPdfDaRebots(URL_ASSINADA, { fetchImpl }),
+    (erro) => {
+      assert.match(erro.message, /files\.example\.com/, "o host aparece");
+      assert.doesNotMatch(erro.message, /SEGREDO-EXPIRAVEL|sig=/, "a URL assinada não aparece");
+      return true;
+    },
+  );
+  assert.equal(opcoesRecebidas.redirect, "error");
+
+  // Um fetch que ignorasse a opção e devolvesse o 302 também é recusado.
+  const fetch302 = async () => new Response(null, { status: 302, headers: { location: "https://127.0.0.1/x" } });
+  await assert.rejects(() => baixarPdfDaRebots(URL_ASSINADA, { fetchImpl: fetch302 }), /HTTP 302/);
+});
+
+test("baixarPdfDaRebots: bytes que não são PDF são recusados, qualquer que seja o Content-Type", async () => {
+  for (const [conteudo, tipo] of [
+    ["<html>erro</html>", "application/pdf"],
+    ["{\"erro\": true}", "application/pdf"],
+    ["MZ\x90\x00 executavel", "application/pdf"],
+    ["%PDF sem hifen", "application/pdf"], // falta o "-" depois de %PDF
+    ["<html>erro</html>", "text/html"],
+  ]) {
+    const fetchImpl = async () => respostaPdf(conteudo, { status: 200, headers: { "content-type": tipo } });
+    await assert.rejects(() => baixarPdfDaRebots(URL_PDF, { fetchImpl }), /não é um PDF/, JSON.stringify(conteudo));
+  }
+});
+
+test("baixarPdfDaRebots: não confia só no Content-Type, então um PDF com tipo genérico continua aceito", async () => {
+  for (const tipo of ["application/octet-stream", "binary/octet-stream", "text/plain"]) {
+    const fetchImpl = async () => respostaPdf("%PDF-1.7 corpo", { status: 200, headers: { "content-type": tipo } });
+    assert.equal(await baixarPdfDaRebots(URL_PDF, { fetchImpl }), Buffer.from("%PDF-1.7 corpo").toString("base64"), tipo);
+  }
+});
+
+test("baixarPdfDaRebots: URL recusada pela validação não chama o fetch e o erro cita só o host", async () => {
+  let chamou = false;
+  const fetchImpl = async () => {
+    chamou = true;
+    return respostaPdf();
+  };
+  await assert.rejects(
+    () => baixarPdfDaRebots("https://169.254.169.254/latest/meta-data/?token=SEGREDO-EXPIRAVEL", { fetchImpl }),
+    (erro) => {
+      assert.match(erro.message, /169\.254\.169\.254/);
+      assert.doesNotMatch(erro.message, /SEGREDO-EXPIRAVEL|meta-data/);
+      return true;
+    },
+  );
+  assert.equal(chamou, false);
+});
+
+test("baixarPdfDaRebots: o erro de rede que cita a URL sai sem ela", async () => {
+  const fetchImpl = async (url) => {
+    throw new Error(`falha ao conectar em ${url} (ECONNRESET)`);
+  };
+  await assert.rejects(
+    () => baixarPdfDaRebots(URL_ASSINADA, { fetchImpl }),
+    (erro) => {
+      assert.match(erro.message, /ECONNRESET/);
+      assert.doesNotMatch(erro.message, /SEGREDO-EXPIRAVEL|sig=|recibos\/1\.pdf/);
+      return true;
+    },
+  );
+});
+
+// ------------------------------------------------------------------ callback + download endurecido
+
+test("callback: download que o endurecimento recusa (URL interna, grande demais, não-PDF, redirect) dá 500, nada gravado, e o log não traz a URL", async () => {
+  const casos = [
+    ["https://127.0.0.1/recibo.pdf?sig=SEGREDO-EXPIRAVEL", async () => respostaPdf()],
+    [URL_ASSINADA, async () => new Response("%PDF-1.7 x", { headers: { "content-length": String(PDF_TAMANHO_MAXIMO_BYTES + 1) } })],
+    [URL_ASSINADA, async () => respostaPdf("<html>erro</html>")],
+    [URL_ASSINADA, async () => { throw new TypeError("fetch failed"); }],
+  ];
+  for (const [url, fetchImpl] of casos) {
+    const { fake, tabelas } = mundo({ recibo: { ambiente: "producao" }, linhas: [linhaPagamento(10)] });
+    const antes = structuredClone(tabelas);
+    const log = criarLog();
+
+    const r = await rodar(fake, payload({ file_url: url }), {
+      ambiente: "producao",
+      baixarPdf: (u) => baixarPdfDaRebots(u, { fetchImpl }),
+      log,
+    });
+
+    assert.deepEqual(r, { status: 500, resultado: "falhou", reciboId: 1, acao: "issue", sucesso: true }, url);
+    assert.deepEqual(tabelas, antes, "nada foi gravado");
+    assert.equal(fake.operacoes.length, 0);
+    assert.ok(log.linhas.length > 0);
+    assert.ok(log.linhas.every((l) => !l.includes("SEGREDO-EXPIRAVEL") && !l.includes("sig=")), log.linhas.join(" | "));
+  }
+});
+
+test("callback: com o download endurecido, um PDF legítimo continua sendo aplicado", async () => {
+  const { fake, tabelas } = mundo();
+  const fetchImpl = async () => respostaPdf("%PDF-1.7 corpo ficticio");
+
+  const r = await rodar(fake, payload({ file_url: URL_ASSINADA }), { baixarPdf: (u) => baixarPdfDaRebots(u, { fetchImpl }) });
+
+  assert.equal(r.resultado, "aplicado");
+  assert.equal(tabelas.ReciboReceitaSaude[0].status, "emitido");
+  assert.equal(tabelas.ReciboReceitaSaude[0].pdf_base64, Buffer.from("%PDF-1.7 corpo ficticio").toString("base64"));
 });

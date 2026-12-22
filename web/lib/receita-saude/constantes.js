@@ -29,3 +29,8 @@ export const TERMO_VERSAO = "2026-12-21";
 
 // Status em que o recibo ainda "ocupa" o pagamento (impede criar outro para ele).
 export const STATUS_QUE_OCUPAM = ["fila", "processando", "emitido", "cancelando"];
+
+// Download do PDF do recibo a partir do callback da Rebots (a URL vem de um corpo de
+// requisição, então o download é limitado: tempo e tamanho).
+export const PDF_TIMEOUT_MS = 15_000;
+export const PDF_TAMANHO_MAXIMO_BYTES = 10 * 1024 * 1024;
