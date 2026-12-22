@@ -3,14 +3,17 @@ import { normalizarIdsLista } from "@/lib/normalizar-ids";
 import { cpfValido } from "@/lib/carne-leao-txt";
 import { formatarNomePaciente } from "@/lib/formatar-nome-paciente";
 import { documentoDoRecebimento } from "@/lib/cobranca";
-import { responsavelParaTomador } from "@/lib/nota-fiscal";
+import { responsavelParaTomador, normalizarTelefoneWhatsapp } from "@/lib/nota-fiscal";
 import { lerEmPaginas } from "@/lib/ler-em-paginas";
 
 // pagamentoId aqui é o id de RecebimentoSessao (nao mais PagamentoSessao) —
 // nome do campo mantido de proposito pra nao exigir mudanca nos 3
 // consumidores que so repassam esse id sem exibir o nome do campo.
+//
+// recebimento e recibo_receita_saude (ids) e os contatos (email, telefone) servem
+// ao Receita Saúde: agrupar as linhas em recibos e avisar quem pagou.
 const SELECT_RECEBIMENTO_SESSAO =
-  "id, valor_aplicado, carne_leao_gerado_em, Recebimento!inner(data_recebimento, Cobranca(tipo_documento), ResponsavelFinanceiro:responsavel_financeiro(nome, cpf_cnpj, paciente_vinculado, Paciente:paciente_vinculado(cpf))), Sessao!inner(data, Paciente!inner(id, nome, apelido, cpf, documento))";
+  "id, valor_aplicado, carne_leao_gerado_em, recebimento, recibo_receita_saude, Recebimento!inner(data_recebimento, Cobranca(tipo_documento), ResponsavelFinanceiro:responsavel_financeiro(nome, cpf_cnpj, email, telefone, paciente_vinculado, Paciente:paciente_vinculado(cpf, email, telefone))), Sessao!inner(data, Paciente!inner(id, nome, apelido, cpf, documento, email, telefone))";
 
 // Recebimento de cobranca segue o documento dela; avulso, o cadastro do paciente.
 // O documento depende de duas tabelas, entao o filtro e feito aqui e nao na consulta.
@@ -27,7 +30,26 @@ function elegivel(p) {
   return cpfValido(p.cpfPagador) && cpfValido(p.cpfBeneficiario);
 }
 
-function resolverRecebimentoSessao(rs) {
+const aparar = (v) => String(v ?? "").trim();
+const comoNumero = (v) => (v == null ? null : Number(v));
+
+// Contato de quem paga, na mesma ordem de destinatarioDaCobranca e
+// telefoneDeQuemPaga (lib/cobranca-envio.js): o do responsável vale sempre; na
+// falta, o da ficha do paciente vinculado a ele; e, se quem paga é o próprio
+// paciente, o dele.
+function contatoDeQuemPaga({ responsavel, paciente, ehProprio }) {
+  const candidatos = [
+    { email: responsavel?.email, telefone: responsavel?.telefone },
+    { email: responsavel?.Paciente?.email, telefone: responsavel?.Paciente?.telefone },
+  ];
+  if (ehProprio) candidatos.push({ email: paciente.email, telefone: paciente.telefone });
+
+  const pagadorEmail = candidatos.map((c) => aparar(c.email)).find(Boolean) ?? null;
+  const telefone = candidatos.map((c) => c.telefone).find((t) => normalizarTelefoneWhatsapp(t) !== null);
+  return { pagadorEmail, pagadorTelefone: telefone ?? null };
+}
+
+export function resolverRecebimentoSessao(rs) {
   const paciente = rs.Sessao.Paciente;
   const responsavel = rs.Recebimento.ResponsavelFinanceiro;
   // "proprio" = o responsavel financeiro do recebimento é o auto-provisionado
@@ -53,39 +75,50 @@ function resolverRecebimentoSessao(rs) {
     cpfPagador,
     cpfBeneficiario: paciente.cpf || null,
     jaGerado: rs.carne_leao_gerado_em,
+    recebimentoId: comoNumero(rs.recebimento),
+    pacienteId: comoNumero(paciente.id),
+    reciboId: comoNumero(rs.recibo_receita_saude),
+    ...contatoDeQuemPaga({ responsavel, paciente, ehProprio }),
   };
 }
 
 // opcoes.supabase é um client service-role que ignora RLS — por isso
 // ownerId é obrigatório junto dele, pra nunca rodar uma query sem escopo
 // de profissional.
-export async function listarPagamentosElegiveis({ dataInicio, dataFim }, opcoes = {}) {
+async function abrirClient(opcoes, nomeDaFuncao) {
   if (opcoes.supabase && !opcoes.ownerId) {
     throw new Error(
-      "listarPagamentosElegiveis: ownerId é obrigatório ao passar um client service-role (supabase bypassa RLS)."
+      `${nomeDaFuncao}: ownerId é obrigatório ao passar um client service-role (supabase bypassa RLS).`
     );
   }
+  return opcoes.supabase ?? (await createClient());
+}
 
-  const supabase = opcoes.supabase ?? (await createClient());
+// Consulta dos recebimentos do período; devolve uma consulta nova a cada chamada
+// (lerEmPaginas pede uma por página), com ordem estável.
+function montarQueryDoPeriodo(supabase, { dataInicio, dataFim }, opcoes) {
+  let query = supabase
+    .from("RecebimentoSessao")
+    .select(SELECT_RECEBIMENTO_SESSAO)
+    .gte("Recebimento.data_recebimento", dataInicio)
+    .lte("Recebimento.data_recebimento", dataFim)
+    .order("id");
 
-  const montarQuery = () => {
-    let query = supabase
-      .from("RecebimentoSessao")
-      .select(SELECT_RECEBIMENTO_SESSAO)
-      .gte("Recebimento.data_recebimento", dataInicio)
-      .lte("Recebimento.data_recebimento", dataFim)
-      .order("id");
+  if (opcoes.ownerId) query = query.eq("Sessao.owner", opcoes.ownerId);
 
-    if (opcoes.ownerId) query = query.eq("Sessao.owner", opcoes.ownerId);
+  // Geração automática (item 9) nunca deve incluir um pagamento já
+  // marcado como gerado (item 10) — a geração manual, ao contrário,
+  // continua listando tudo e só avisa o operador na UI.
+  if (opcoes.excluirJaGerados) query = query.is("carne_leao_gerado_em", null);
+  return query;
+}
 
-    // Geração automática (item 9) nunca deve incluir um pagamento já
-    // marcado como gerado (item 10) — a geração manual, ao contrário,
-    // continua listando tudo e só avisa o operador na UI.
-    if (opcoes.excluirJaGerados) query = query.is("carne_leao_gerado_em", null);
-    return query;
-  };
+export async function listarPagamentosElegiveis({ dataInicio, dataFim }, opcoes = {}) {
+  const supabase = await abrirClient(opcoes, "listarPagamentosElegiveis");
 
-  const data = (await lerEmPaginas(montarQuery)).filter(usaReceitaSaude);
+  const data = (
+    await lerEmPaginas(() => montarQueryDoPeriodo(supabase, { dataInicio, dataFim }, opcoes))
+  ).filter(usaReceitaSaude);
   const resolvidos = normalizarIdsLista(data, ["id"])
     .map(resolverRecebimentoSessao)
     .sort((a, b) => String(a.dataPagamento).localeCompare(String(b.dataPagamento)));
@@ -94,6 +127,23 @@ export async function listarPagamentosElegiveis({ dataInicio, dataFim }, opcoes 
     elegiveis: resolvidos.filter(elegivel),
     semCpf: resolvidos.filter((p) => !elegivel(p)),
   };
+}
+
+// Linhas de pagamento do período que usam Receita Saúde (documento "recibo"), para
+// agruparEmRecibos (lib/receita-saude/agrupamento.js). Diferente de
+// listarPagamentosElegiveis, NÃO descarta quem está sem CPF válido: a validação
+// local do recibo é quem recusa, com a razão à mostra. Mesmas opções:
+// opcoes.supabase (service-role) exige opcoes.ownerId.
+export async function listarLinhasParaRecibo({ dataInicio, dataFim }, opcoes = {}) {
+  const supabase = await abrirClient(opcoes, "listarLinhasParaRecibo");
+
+  const data = (
+    await lerEmPaginas(() => montarQueryDoPeriodo(supabase, { dataInicio, dataFim }, opcoes))
+  ).filter(usaReceitaSaude);
+
+  return normalizarIdsLista(data, ["id"])
+    .map(resolverRecebimentoSessao)
+    .sort((a, b) => String(a.dataPagamento).localeCompare(String(b.dataPagamento)));
 }
 
 export async function buscarPagamentosPorIds(ids, { dataInicio, dataFim }) {
