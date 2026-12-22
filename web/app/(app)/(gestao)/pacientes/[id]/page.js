@@ -22,7 +22,18 @@ import {
 import ResponsaveisFinanceirosPaciente from "@/components/ResponsaveisFinanceirosPaciente";
 import { listarSessoesElegiveis, listarCobrancas } from "@/lib/data/cobrancas";
 import { listarContas } from "@/lib/data/contas";
-import { sessaoRealizada, saldoSessao, tipoDocumentoDoPaciente, hojeSaoPaulo } from "@/lib/cobranca";
+import {
+  sessaoRealizada,
+  saldoSessao,
+  tipoDocumentoDoPaciente,
+  hojeSaoPaulo,
+  sessaoNoMes,
+  intervaloDaCompetencia,
+  rotuloCompetencia,
+  resumoCompetencia,
+} from "@/lib/cobranca";
+import { competenciaAtual } from "@/lib/competencia";
+import CompetenciaBar from "@/components/CompetenciaBar";
 import AgruparSessoesForm from "@/components/AgruparSessoesForm";
 import ReceberCobrancaToggle from "@/components/ReceberCobrancaToggle";
 import SituacaoCobrancaBadge, { ROTULOS_DOCUMENTO, dataBR } from "@/components/SituacaoCobrancaBadge";
@@ -40,9 +51,10 @@ function rotuloCampo(chave) {
 
 export default async function PaginaDetalhePaciente({ params, searchParams }) {
   const { id } = await params;
-  const { aba: abaParam } = await searchParams;
+  const { aba: abaParam, mes: mesParam } = await searchParams;
   const aba = ABAS.some((a) => a.chave === abaParam) ? abaParam : "dados";
   const pacienteId = Number(id);
+  const mesAtivo = await competenciaAtual(mesParam);
   const [paciente, sessoes, anamnese, followups, propostaAtiva, credito, responsaveis, paraVincular] = await Promise.all([
     buscarPaciente(pacienteId),
     listarSessoesDoPaciente(pacienteId),
@@ -55,8 +67,13 @@ export default async function PaginaDetalhePaciente({ params, searchParams }) {
   ]);
   const [elegiveis, cobrancas, contas] =
     aba === "cobrancas"
-      ? await Promise.all([listarSessoesElegiveis(pacienteId), listarCobrancas({ pacienteId }), listarContas()])
+      ? await Promise.all([
+          listarSessoesElegiveis(pacienteId, mesAtivo ? intervaloDaCompetencia(mesAtivo) : undefined),
+          listarCobrancas({ pacienteId, periodo: mesAtivo ?? undefined }),
+          listarContas(),
+        ])
       : [[], [], []];
+  const sessoesDoMes = mesAtivo ? sessoes.filter((s) => sessaoNoMes(s, mesAtivo)) : sessoes;
   const sessoesParaAgrupar = elegiveis.map((s) => ({
     id: s.id,
     data: s.data,
@@ -271,11 +288,28 @@ export default async function PaginaDetalhePaciente({ params, searchParams }) {
               </div>
             </div>
           )}
+          <CompetenciaBar
+            mes={mesAtivo}
+            resumo={
+              mesAtivo
+                ? resumoCompetencia({
+                    mes: mesAtivo,
+                    qtd: sessoesDoMes.length,
+                    total: sessoes.length,
+                    substantivo: ["sessão", "sessões"],
+                  })
+                : undefined
+            }
+          />
           {sessoes.length === 0 ? (
             <p className="empty-state">Nenhuma sessão registrada.</p>
+          ) : sessoesDoMes.length === 0 ? (
+            <p className="empty-state">
+              Nenhuma sessão em {rotuloCompetencia(mesAtivo)}. Use &quot;Ver todos&quot; para ver as de outros meses.
+            </p>
           ) : (
             <div className="space-y-3">
-              {sessoes.map((s) => (
+              {sessoesDoMes.map((s) => (
                 <div
                   key={s.id}
                   className="card flex flex-col gap-2 px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between"
@@ -362,6 +396,7 @@ export default async function PaginaDetalhePaciente({ params, searchParams }) {
 
       {aba === "cobrancas" && (
         <div className="space-y-8">
+          <CompetenciaBar mes={mesAtivo} />
           <div className="space-y-3">
             <h2 className="text-lg font-bold text-navy">Sessões sem cobrança</h2>
             <AgruparSessoesForm
@@ -370,13 +405,18 @@ export default async function PaginaDetalhePaciente({ params, searchParams }) {
               tipoDocumentoPadrao={tipoDocumentoDoPaciente(paciente.documento)}
               emissaoPorPadrao={paciente.nota_por_sessao === true ? "sessao" : "cobranca"}
               responsaveis={responsaveis}
+              textoVazio={mesAtivo ? `Nenhuma sessão sem cobrança em ${rotuloCompetencia(mesAtivo)}.` : undefined}
             />
           </div>
 
           <div className="space-y-3">
             <h2 className="text-lg font-bold text-navy">Cobranças do paciente</h2>
             {cobrancas.length === 0 ? (
-              <p className="empty-state">Nenhuma cobrança deste paciente.</p>
+              <p className="empty-state">
+                {mesAtivo
+                  ? `Nenhuma cobrança deste paciente em ${rotuloCompetencia(mesAtivo)}.`
+                  : "Nenhuma cobrança deste paciente."}
+              </p>
             ) : (
               <div className="space-y-3">
                 {cobrancas.map((c) => (
