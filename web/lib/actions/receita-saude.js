@@ -29,6 +29,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { PLANOS } from "@/lib/planos";
 import { hojeISO } from "@/lib/periodo-agenda";
 import { listarLinhasParaRecibo } from "@/lib/data/carne-leao";
+import { criarAcessoPermitido } from "@/lib/receita-saude/acesso";
 import { ambienteDaApi, criarClienteDoAmbiente } from "@/lib/receita-saude/ambiente";
 import { OCUPACAO_PSICOLOGO, TERMO_VERSAO } from "@/lib/receita-saude/constantes";
 import { cancelarRecibo, emitirDeNovo, enviarRecibo, reenviarCorrigido } from "@/lib/receita-saude/emissao";
@@ -429,6 +430,7 @@ export async function emitirAgora() {
         cliente,
         ambiente,
         hoje: hojeISO(),
+        acessoPermitido: criarAcessoPermitido(admin),
         listarLinhas: (periodo) => listarLinhasParaRecibo(periodo, { supabase: admin, ownerId: user.id }),
       },
       { forcar: true },

@@ -12,12 +12,13 @@ import {
   falha,
   logMudo,
   criarCenario,
+  acessoLiberado,
 } from "./_cenario.mjs";
 
 const recibosDe = (c) => c.tabelas.ReciboReceitaSaude;
 
 function deps(c, cliente, extra = {}) {
-  return { cliente, listarLinhas: c.listarLinhas, hoje: HOJE, ambiente: "sandbox", log: logMudo, ...extra };
+  return { cliente, listarLinhas: c.listarLinhas, hoje: HOJE, ambiente: "sandbox", log: logMudo, acessoPermitido: acessoLiberado, ...extra };
 }
 
 // ------------------------------------------------------------------ o que não faz nada
@@ -71,6 +72,97 @@ test("processarProfissional: emissor ativado em outro ambiente não cria nem env
   assert.deepEqual(await processarProfissional(c.supabase, OWNER, deps(c, cliente)), { criados: 0, enviados: 0 });
   assert.equal(recibosDe(c).length, 1);
   assert.equal(cliente.chamadas.emitir.length, 0);
+});
+
+// ------------------------------------------------------------------ acesso (R25)
+
+// Tirar a liberação ou rebaixar o plano precisa parar a emissão automática e a cobrança do
+// Receita Saúde: só as ações manuais passavam pelo porteiro (plano + liberado). Aqui vale para a
+// criação E para o envio da fila, inclusive com `forcar` (que só pula a chave automática).
+function cenarioComTrabalhoPendente(emissor = {}) {
+  return criarCenario({
+    linhas: [linha()],
+    recibos: [reciboBase({ id: 5, recebimento: 99 })],
+    emissores: [emissorBase(emissor)],
+  });
+}
+
+function assertNadaFeito(c, cliente, r) {
+  assert.deepEqual(r, { criados: 0, enviados: 0 });
+  assert.equal(recibosDe(c).length, 1, "nada novo criado");
+  assert.equal(recibosDe(c)[0].status, "fila", "o recibo da fila não é enviado");
+  assert.equal(cliente.chamadas.emitir.length, 0, "a Rebots nunca é chamada");
+  assert.equal(c.periodos.length, 0, "nem sequer lista as linhas de pagamento");
+}
+
+test("processarProfissional (R25): emissor sem liberação não cria nem envia nada, nem com forcar", async () => {
+  for (const liberado of [false, null, undefined, "true", 1]) {
+    for (const opcoes of [{}, { forcar: true }]) {
+      const c = cenarioComTrabalhoPendente({ liberado });
+      const cliente = clienteFalso();
+      const r = await processarProfissional(c.supabase, OWNER, deps(c, cliente), opcoes);
+      assertNadaFeito(c, cliente, r);
+    }
+  }
+});
+
+test("processarProfissional (R25): plano sem Carnê-Leão (predicado devolve false) não cria nem envia nada, nem com forcar", async () => {
+  for (const opcoes of [{}, { forcar: true }]) {
+    const c = cenarioComTrabalhoPendente();
+    const cliente = clienteFalso();
+    const chamadas = [];
+    const acessoPermitido = async (owner, emissor) => {
+      chamadas.push({ owner, liberado: emissor?.liberado });
+      return false;
+    };
+
+    const r = await processarProfissional(c.supabase, OWNER, deps(c, cliente, { acessoPermitido }), opcoes);
+
+    assertNadaFeito(c, cliente, r);
+    assert.deepEqual(chamadas, [{ owner: OWNER, liberado: true }], "recebe o dono e o emissor lido");
+  }
+});
+
+test("processarProfissional (R25): sem o predicado de acesso falha fechado (nada é criado nem enviado)", async () => {
+  for (const opcoes of [{}, { forcar: true }]) {
+    const c = cenarioComTrabalhoPendente();
+    const cliente = clienteFalso();
+    const r = await processarProfissional(c.supabase, OWNER, deps(c, cliente, { acessoPermitido: undefined }), opcoes);
+    assertNadaFeito(c, cliente, r);
+  }
+});
+
+test("processarProfissional (R25): predicado que devolve algo diferente de true nega; se lançar, nega e o erro vai para o log", async () => {
+  for (const acessoPermitido of [async () => "sim", async () => undefined, async () => 1, async () => null]) {
+    const c = cenarioComTrabalhoPendente();
+    const cliente = clienteFalso();
+    const r = await processarProfissional(c.supabase, OWNER, deps(c, cliente, { acessoPermitido }));
+    assertNadaFeito(c, cliente, r);
+  }
+
+  const c = cenarioComTrabalhoPendente();
+  const cliente = clienteFalso();
+  const erros = [];
+  const log = { error: (m) => erros.push(m) };
+  const r = await processarProfissional(
+    c.supabase,
+    OWNER,
+    deps(c, cliente, {
+      log,
+      acessoPermitido: async () => {
+        throw new Error("banco caiu");
+      },
+    }),
+  );
+  assertNadaFeito(c, cliente, r);
+  assert.equal(erros.length, 1);
+  assert.match(erros[0], /banco caiu/);
+});
+
+test("processarProfissional (R25): com liberação e plano, cria e envia normalmente", async () => {
+  const c = criarCenario({ linhas: [linha()], emissores: [emissorBase({ liberado: true })] });
+  const cliente = clienteFalso();
+  assert.deepEqual(await processarProfissional(c.supabase, OWNER, deps(c, cliente)), { criados: 1, enviados: 1 });
 });
 
 // ------------------------------------------------------------------ emissão automática x forçar

@@ -3,6 +3,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { enviarEmailResend } from "@/lib/email/resend";
 import { listarLinhasParaRecibo } from "@/lib/data/carne-leao";
 import { hojeISO } from "@/lib/periodo-agenda";
+import { criarAcessoPermitido } from "@/lib/receita-saude/acesso";
 import { ambienteDaApi, criarClienteDoAmbiente } from "@/lib/receita-saude/ambiente";
 import { executarVarredura } from "@/lib/receita-saude/varredura";
 
@@ -46,6 +47,8 @@ export async function POST(request) {
       ambiente,
       agora,
       hoje: hojeISO(agora),
+      // Plano com Carnê-Leão e emissor liberado: sem isso a varredura não cria nem envia recibo (R25).
+      acessoPermitido: criarAcessoPermitido(admin),
       listarLinhas: (owner) => (periodo) => listarLinhasParaRecibo(periodo, { supabase: admin, ownerId: owner }),
       // enviarEmailResend devolve { error } em vez de lançar; a varredura trata a falha (a fila de
       // e-mails falhados já guardou a mensagem) e grava alertada_em mesmo assim.

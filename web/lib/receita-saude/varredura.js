@@ -4,7 +4,9 @@
 //   (1) cria os recibos dos pagamentos elegíveis que o gatilho do app não pegou (os pagamentos
 //       registrados pelo agente do WhatsApp passam por SQL, sem o gatilho) e
 //   (2) envia à Rebots os recibos em `fila`. Os dois ficam em processarProfissional (R18): criar
-//       exige emissão automática ligada; enviar o que já está em fila, não.
+//       exige emissão automática ligada; enviar o que já está em fila, não. Os dois exigem também
+//       o acesso (R25: emissor liberado e plano com Carnê-Leão, `deps.acessoPermitido`); sem o
+//       acesso nada é criado nem enviado, mas os passos (3) e (4) seguem para o que já foi emitido.
 //   (3) reentrega os recibos `emitido` de produção com algum canal realmente pendente, até
 //       LIMITE_TENTATIVAS_ENTREGA vezes; cada passada que tentou algum canal conta 1 tentativa.
 //   (4) alerta o profissional por e-mail, UMA vez por recibo (alertada_em), de recibo em `erro`,
@@ -262,16 +264,18 @@ async function listarEmissoresRebots(admin, tamanhoPagina, log) {
  * @param {object} admin cliente do Supabase com chave de serviço
  * @param {{
  *   cliente: object|null, listarLinhas: (owner: string) => (periodo: object) => Promise<object[]>,
+ *   acessoPermitido: (owner: string, emissor: object) => Promise<boolean>,
  *   enviarAlerta: (mensagem: { para: string, subject: string, html: string }) => Promise<void>,
  *   agora: Date, ambiente: string|null, hoje?: string, log?: Pick<Console, "error">,
  *   entrega?: object, tamanhoPagina?: number
  * }} deps `cliente` e `ambiente` nulos (Rebots sem configuração) pulam a criação e o envio, mas a
- *   entrega e os alertas seguem. `hoje` (dia de Brasília) vem de hojeISO(agora) quando ausente.
+ *   entrega e os alertas seguem. `acessoPermitido` ausente também pula a criação e o envio (falha
+ *   fechada, R25). `hoje` (dia de Brasília) vem de hojeISO(agora) quando ausente.
  *   `entrega` repassa os envios injetados a entregarRecibo (testes); `tamanhoPagina` é só dos testes.
  * @returns {Promise<{ criados: number, enviados: number, entregues: number, alertas: number, esgotadas: number }>}
  */
 export async function executarVarredura(admin, deps) {
-  const { cliente, listarLinhas, enviarAlerta, ambiente } = deps;
+  const { cliente, listarLinhas, enviarAlerta, ambiente, acessoPermitido } = deps;
   const agora = deps.agora ?? new Date();
   const hoje = deps.hoje ?? hojeISO(agora);
   const log = deps.log ?? console;
@@ -281,6 +285,8 @@ export async function executarVarredura(admin, deps) {
   // (1) e (2) criação e envio, por profissional.
   if (!cliente || !ambiente) {
     log.error("[receita-saude/varredura] Rebots sem configuração: criação e envio de recibos pulados.");
+  } else if (typeof acessoPermitido !== "function") {
+    log.error("[receita-saude/varredura] sem verificação de acesso (plano e liberação): criação e envio de recibos pulados.");
   } else {
     try {
       const emissores = await listarEmissoresRebots(admin, tamanhoPagina, log);
@@ -290,6 +296,7 @@ export async function executarVarredura(admin, deps) {
           const feito = await processarProfissional(admin, emissor.owner, {
             cliente,
             listarLinhas: listarLinhas(emissor.owner),
+            acessoPermitido,
             hoje,
             ambiente,
             log,

@@ -10,6 +10,13 @@
 //   - ENVIAR os recibos que já estão em `fila` (inclusive os devolvidos à fila por falha passageira)
 //     exige só modo "rebots" e emissor ativo: desligar a emissão automática não deixa recibo
 //     parado.
+//   - ACESSO (R25), para criar E para enviar: `emissor.liberado === true` (a chave do administrador) e
+//     o plano do profissional com Carnê-Leão. Tirar a liberação ou rebaixar o plano interrompe a
+//     emissão automática e a cobrança do uso; as ações manuais já passam pelo mesmo porteiro. O plano
+//     vem de `deps.acessoPermitido(owner, emissor)`, injetado pelo chamador (acesso.js tem a versão
+//     real, que lê o plano no banco): sem ele, ou se ele lançar ou devolver algo diferente de `true`,
+//     nada é criado nem enviado (falha fechada). Entrega e alertas de recibos já emitidos não
+//     passam por aqui e seguem normalmente.
 //
 // Imports relativos, para rodar sob `node --test` sem o alias "@/".
 
@@ -23,8 +30,11 @@ export const LIMITE_ENVIOS_POR_CHAMADA = 25;
 /**
  * @param {object} admin cliente do Supabase com chave de serviço
  * @param {string} owner id do profissional
- * @param {{ cliente: object, listarLinhas: Function, hoje?: string, ambiente: string, log?: Pick<Console, "error"> }} deps
+ * @param {{ cliente: object, listarLinhas: Function, acessoPermitido: (owner: string, emissor: object) => Promise<boolean>,
+ *   hoje?: string, ambiente: string, log?: Pick<Console, "error"> }} deps
  *   `listarLinhas` já vem presa ao profissional: `({ dataInicio, dataFim }) => Promise<Linha[]>`.
+ *   `acessoPermitido`: o plano do profissional permite o recurso (e o emissor está liberado); só
+ *   `true` vale, e a ausência nega.
  * @param {{ forcar?: boolean, limite?: number }} [opcoes] `forcar`: cria mesmo com a emissão
  *   automática desligada; `limite`: máximo de envios nesta chamada.
  * @returns {Promise<{ criados: number, enviados: number }>}
@@ -40,6 +50,10 @@ export async function processarProfissional(admin, owner, deps, opcoes = {}) {
     if (!emissor || emissor.modo !== "rebots" || !emissorAtivoNoAmbiente(emissor, deps.ambiente)) {
       return { criados, enviados };
     }
+    // R25: sem liberação, ou com plano que não inclui o Carnê-Leão, não se cria nem se envia nada.
+    // `liberado` é conferido aqui mesmo (o emissor já foi lido); o plano, pelo predicado injetado.
+    if (emissor.liberado !== true) return { criados, enviados };
+    if ((await deps.acessoPermitido?.(owner, emissor)) !== true) return { criados, enviados };
 
     if (emissor.emissao_automatica === true || opcoes.forcar === true) {
       try {

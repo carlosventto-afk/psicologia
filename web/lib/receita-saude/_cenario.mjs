@@ -79,9 +79,14 @@ export function reciboEmitido(extra = {}) {
   return reciboBase({ status: "emitido", ambiente: "producao", pdf_base64: PDF, ...extra });
 }
 
+// Predicado de acesso (plano com Carnê-Leão) que concede o acesso: o padrão dos testes de
+// processarProfissional e da varredura, que falham fechado sem ele (R25). `liberado` vem do emissor.
+export const acessoLiberado = async () => true;
+
 export function emissorBase(extra = {}) {
   return {
     owner: OWNER,
+    liberado: true,
     modo: "rebots",
     emissao_automatica: true,
     issuer_code: "psiagente-teste-1",

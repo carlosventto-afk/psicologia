@@ -28,6 +28,7 @@ import {
   criarCenario,
   criarEnvios,
   criarAlertas,
+  acessoLiberado,
 } from "./_cenario.mjs";
 
 const FALHA_ENTREGA = "Falha na entrega (e-mail: smtp caiu)";
@@ -45,6 +46,7 @@ function preparar(c, { cliente = clienteFalso(), envios = criarEnvios(), alertas
     agora: AGORA,
     ambiente: "sandbox",
     log: logMudo,
+    acessoPermitido: acessoLiberado,
     entrega: { enviarEmail: envios.enviarEmail, enviarDocumento: envios.enviarDocumento, log: logMudo },
     ...extra,
   };
@@ -288,6 +290,82 @@ test("executarVarredura: emissao_automatica desligada ainda envia o que já est�
   assert.equal(r.criados, 0);
   assert.equal(r.enviados, 1);
   assert.equal(p.cliente.chamadas.emitir.length, 1);
+});
+
+// R25: tirar a liberação ou rebaixar o plano para um sem Carnê-Leão para a criação e o envio dos
+// recibos, mas o que já foi emitido continua sendo entregue e alertado.
+function cenarioComAcessoRevogado(emissor = {}) {
+  return criarCenario({
+    ambiente: "producao",
+    linhas: [linha()],
+    recibos: [
+      reciboBase({ id: 5, recebimento: 99, ambiente: "producao" }),
+      reciboEmitido({ id: 7, recebimento: 98, paciente: 20 }),
+      reciboBase({ id: 8, recebimento: 97, status: "erro", erro_mensagem: "CPF inválido", ambiente: "producao" }),
+    ],
+    emissores: [emissorBase({ emissor_ambiente: "producao", ...emissor })],
+  });
+}
+
+function assertSoEntregaEAlerta(c, p, r) {
+  assert.equal(r.criados, 0, "não cria recibo");
+  assert.equal(r.enviados, 0, "não envia o recibo em fila");
+  assert.equal(p.cliente.chamadas.emitir.length, 0, "a Rebots nunca é chamada");
+  assert.equal(c.periodos.length, 0, "nem lista os pagamentos");
+  assert.equal(reciboDe(c, 5).status, "fila");
+  assert.equal(recibosDe(c).length, 3);
+  assert.equal(r.entregues, 1, "o recibo já emitido segue sendo entregue");
+  assert.equal(p.envios.emails.length, 2, "e-mail ao pagador e cópia ao profissional");
+  assert.equal(r.alertas, 1, "o erro de recibo segue sendo alertado");
+}
+
+test("executarVarredura (R25): emissor sem liberação não recebe criação nem envio, mas a entrega e os alertas seguem", async () => {
+  const c = cenarioComAcessoRevogado({ liberado: false });
+  const p = preparar(c, { extra: { ambiente: "producao" } });
+  assertSoEntregaEAlerta(c, p, await p.correr());
+});
+
+test("executarVarredura (R25): plano sem Carnê-Leão (predicado nega) não recebe criação nem envio, mas a entrega e os alertas seguem", async () => {
+  const c = cenarioComAcessoRevogado();
+  const consultados = [];
+  const p = preparar(c, {
+    extra: {
+      ambiente: "producao",
+      acessoPermitido: async (owner) => {
+        consultados.push(owner);
+        return false;
+      },
+    },
+  });
+
+  assertSoEntregaEAlerta(c, p, await p.correr());
+  assert.deepEqual(consultados, [OWNER]);
+});
+
+test("executarVarredura (R25): sem o predicado de acesso falha fechado e avisa no log; a entrega e os alertas seguem", async () => {
+  const c = cenarioComAcessoRevogado();
+  const erros = [];
+  const p = preparar(c, {
+    extra: { ambiente: "producao", acessoPermitido: undefined, log: { error: (m) => erros.push(m) } },
+  });
+
+  assertSoEntregaEAlerta(c, p, await p.correr());
+  assert.ok(erros.some((m) => /acesso/i.test(m)), erros.join(" | "));
+});
+
+test("executarVarredura (R25): o predicado é consultado por profissional; quem mantém o acesso continua recebendo criação e envio", async () => {
+  const c = criarCenario({
+    linhas: [linha(), linha({ pagamentoId: 2, _owner: OUTRO_OWNER, recebimentoId: 11, pacienteId: 21 })],
+    emissores: [emissorBase(), emissorBase({ owner: OUTRO_OWNER, issuer_code: "psiagente-teste-2" })],
+  });
+  const p = preparar(c, { extra: { acessoPermitido: async (owner) => owner === OUTRO_OWNER } });
+
+  const r = await p.correr();
+
+  assert.equal(r.criados, 1);
+  assert.equal(r.enviados, 1);
+  assert.equal(recibosDe(c).length, 1);
+  assert.equal(recibosDe(c)[0].owner, OUTRO_OWNER);
 });
 
 test("executarVarredura: emissor bloqueado ou ativado em outro ambiente não recebe criação nem envio", async () => {
