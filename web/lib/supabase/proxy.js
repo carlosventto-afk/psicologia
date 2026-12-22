@@ -26,6 +26,8 @@ const PUBLIC_PATHS = [
   "/api/assinaturas/aplicar-pendencias",
   "/api/emails/reprocessar-fila",
   "/api/notas-fiscais/reprocessar",
+  "/api/receita-saude/callback",
+  "/api/receita-saude/processar",
   "/api/relatorios/resumo-diario",
 ];
 

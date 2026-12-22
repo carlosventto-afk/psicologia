@@ -4,6 +4,11 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { verificarVinculosPaciente } from "@/lib/data/pacientes";
+import {
+  MENSAGEM_PACIENTE_COM_RECIBOS,
+  bloqueadoPorRecibosDaReceitaSaude,
+  pacienteTemRecibosDaReceitaSaude,
+} from "@/lib/receita-saude/paciente-com-recibos";
 
 function dadosDoFormulario(formData) {
   return {
@@ -87,6 +92,15 @@ export async function excluirPaciente(id, prevState, formData) {
 
   const supabase = await createClient();
 
+  // Recibos da Receita Saúde guardam o histórico fiscal e o banco não deixa apagar o paciente. Conferir
+  // aqui, ANTES de qualquer escrita: recusar só no delete final deixaria o paciente sem o vínculo e
+  // sem o responsável próprio, já apagados logo abaixo. Sem conseguir conferir, não apaga nada.
+  try {
+    if (await pacienteTemRecibosDaReceitaSaude(supabase, id)) return { error: MENSAGEM_PACIENTE_COM_RECIBOS };
+  } catch {
+    return { error: "Não foi possível excluir o paciente." };
+  }
+
   const { data: responsavelProprio } = await supabase
     .from("ResponsavelFinanceiro")
     .select("id")
@@ -116,6 +130,8 @@ export async function excluirPaciente(id, prevState, formData) {
   const { error } = await supabase.from("Paciente").delete().eq("id", id);
 
   if (error) {
+    // Rede de segurança: recibo criado entre a conferência acima e este delete.
+    if (bloqueadoPorRecibosDaReceitaSaude(error)) return { error: MENSAGEM_PACIENTE_COM_RECIBOS };
     return { error: "Não foi possível excluir o paciente." };
   }
 

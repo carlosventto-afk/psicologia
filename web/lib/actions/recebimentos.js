@@ -1,11 +1,26 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import { after } from "next/server";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { criarRecebimento, consumirCredito } from "@/lib/recebimento";
 import { calcularCreditoDisponivel } from "@/lib/data/recebimentos";
 import { textoBloqueioNota } from "@/lib/cobranca";
+import { dispararAposRecebimento } from "@/lib/receita-saude/gatilho";
+
+// Agenda o gatilho do Receita Saúde para depois da resposta (mesmo padrão da NFS-e em
+// receberCobranca). O dono é o usuário da sessão, nunca algo vindo do formulário. Só é chamada no
+// caminho de sucesso e nunca lança: falha vira log e o resultado do recebimento não muda.
+async function agendarReceitaSaude(supabase) {
+  try {
+    const { data } = await supabase.auth.getUser();
+    const owner = data?.user?.id;
+    if (owner) after(() => dispararAposRecebimento(owner));
+  } catch (erro) {
+    console.error(`[receita-saude] gatilho não agendado: ${erro?.message ?? erro}`);
+  }
+}
 
 export async function registrarRecebimentoIndividual(sessaoId, pacienteId, prevState, formData) {
   const supabase = await createClient();
@@ -36,6 +51,8 @@ export async function registrarRecebimentoIndividual(sessaoId, pacienteId, prevS
   if (error) {
     return { error };
   }
+
+  await agendarReceitaSaude(supabase);
 
   revalidatePath("/financeiro");
   revalidatePath("/agenda");
@@ -91,6 +108,9 @@ export async function registrarRecebimentoLote(pacienteId, prevState, formData) 
     return { error };
   }
 
+  // Uma vez por pedido, não por sessão do lote.
+  await agendarReceitaSaude(supabase);
+
   revalidatePath("/financeiro");
   revalidatePath("/agenda");
   revalidatePath(`/pacientes/${pacienteId}`);
@@ -129,6 +149,8 @@ export async function usarCreditoNaSessao(pacienteId, sessaoId, recebimentoId) {
   if (error) {
     return { error };
   }
+
+  await agendarReceitaSaude(supabase);
 
   revalidatePath(`/pacientes/${pacienteId}`);
   revalidatePath("/agenda");

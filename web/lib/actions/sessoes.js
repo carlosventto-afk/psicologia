@@ -1,6 +1,7 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import { after } from "next/server";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { gerarSessoesAteHorizonte, horizonteAtual } from "@/lib/recorrencia";
@@ -9,6 +10,7 @@ import { ajusteDaSerie, podeArrastar, validarRemarcacao } from "@/lib/agenda-arr
 import { criarRecebimento } from "@/lib/recebimento";
 import { mensagemBloqueioOu } from "@/lib/cobranca";
 import { cancelarRecorrencia } from "@/lib/actions/recorrencias";
+import { dispararAposRecebimento } from "@/lib/receita-saude/gatilho";
 
 export async function criarSessao(prevState, formData) {
   const supabase = await createClient();
@@ -368,6 +370,16 @@ export async function marcarAtendimentoRealizado(sessaoId, prevState, formData) 
 
     if (erroRecebimento) {
       return { error: erroRecebimento };
+    }
+
+    // Receita Saúde automático: roda depois da resposta, só com o recebimento já gravado. O dono é
+    // o usuário da sessão; falha ao lê-lo só vira log e nunca muda o resultado.
+    try {
+      const { data: dadosUsuario } = await supabase.auth.getUser();
+      const owner = dadosUsuario?.user?.id;
+      if (owner) after(() => dispararAposRecebimento(owner));
+    } catch (erro) {
+      console.error(`[receita-saude] gatilho não agendado: ${erro?.message ?? erro}`);
     }
   }
 

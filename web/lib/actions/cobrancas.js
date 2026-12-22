@@ -31,6 +31,7 @@ import {
 } from "@/lib/cobranca";
 import { emitirEEntregarCobranca } from "@/lib/nfse-emitir-entregar";
 import { resolverEmissaoPor } from "@/lib/nota-fiscal";
+import { dispararAposRecebimento } from "@/lib/receita-saude/gatilho";
 
 const TIPOS = ["nenhum", "recibo", "nota_fiscal"];
 
@@ -329,6 +330,11 @@ export async function receberCobranca(cobrancaId, prevState, formData) {
   if (error) return { error: mensagemErroCobranca(error) };
 
   after(() => emitirNotaAposRecebimento(supabase, cobrancaId, cob));
+
+  // Receita Saúde automático. receber_cobranca só acha a cobrança do próprio usuário
+  // (owner = auth.uid()) e grava o Recebimento com esse mesmo owner; logo cob.owner é o dono do
+  // recebimento gravado e dispensa outra ida ao Auth.
+  if (cob?.owner) after(() => dispararAposRecebimento(cob.owner));
 
   revalidarTudo(cob ? Number(cob.paciente) : null);
   revalidatePath(`/cobrancas/${cobrancaId}`);
