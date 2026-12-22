@@ -21,6 +21,11 @@ import {
   textoDeCobranca,
   mesFiltroValido,
   cobrancaNoMes,
+  mesEfetivo,
+  sessaoNoMes,
+  intervaloDaCompetencia,
+  rotuloCompetencia,
+  resumoCompetencia,
   textoBloqueioCobranca,
   mensagemBloqueioOu,
   primeiraCobrancaAberta,
@@ -507,4 +512,42 @@ test("textoDeCobranca: chave vazia não deixa linha sobrando", () => {
   for (const chavePix of [null, "", "   "]) {
     assert.equal(textoDeCobranca(cobrancaDeExemplo(), { chavePix }), semNada);
   }
+});
+
+test("mesEfetivo: URL vence o cookie, cookie vence o vazio", () => {
+  assert.equal(mesEfetivo({ param: "2026-11", cookie: "2026-10" }), "2026-11");
+  assert.equal(mesEfetivo({ param: undefined, cookie: "2026-10" }), "2026-10");
+  assert.equal(mesEfetivo({ param: undefined, cookie: undefined }), null);
+});
+
+test("mesEfetivo: ?mes=todos força todos mesmo com cookie", () => {
+  assert.equal(mesEfetivo({ param: "todos", cookie: "2026-10" }), null);
+});
+
+test("mesEfetivo: valores inválidos são ignorados", () => {
+  assert.equal(mesEfetivo({ param: "lixo", cookie: "2026-10" }), "2026-10");
+  assert.equal(mesEfetivo({ param: ["2026-11", "2026-12"], cookie: "2026-10" }), "2026-10");
+  assert.equal(mesEfetivo({ param: undefined, cookie: "2026-13" }), null);
+  assert.equal(mesEfetivo({ param: undefined, cookie: "9999-01" }), null);
+});
+
+test("sessaoNoMes: usa a data da sessão, sem fuso", () => {
+  assert.equal(sessaoNoMes({ data: "2026-11-30" }, "2026-12"), false);
+  assert.equal(sessaoNoMes({ data: "2026-12-01" }, "2026-12"), true);
+  assert.equal(sessaoNoMes({ data: "2026-12-31" }, "2026-12"), true);
+  assert.equal(sessaoNoMes({ data: null }, "2026-12"), false);
+  assert.equal(sessaoNoMes({ data: "2026-12-05" }, null), true);
+});
+
+test("intervaloDaCompetencia: vira o ano em dezembro", () => {
+  assert.deepEqual(intervaloDaCompetencia("2026-12"), { inicio: "2026-12-01", fim: "2027-01-01" });
+  assert.deepEqual(intervaloDaCompetencia("2026-01"), { inicio: "2026-01-01", fim: "2026-02-01" });
+});
+
+test("rotuloCompetencia e resumoCompetencia", () => {
+  assert.equal(rotuloCompetencia("2026-01"), "Janeiro/2026");
+  const sessoes = ["sessão", "sessões"];
+  assert.equal(resumoCompetencia({ mes: "2026-12", qtd: 5, total: 38, substantivo: sessoes }), "5 sessões em Dezembro/2026 (38 no total)");
+  assert.equal(resumoCompetencia({ mes: "2026-12", qtd: 1, substantivo: ["cobrança", "cobranças"] }), "1 cobrança em Dezembro/2026");
+  assert.equal(resumoCompetencia({ mes: "2026-12", qtd: 0, total: 3, substantivo: sessoes }), "0 sessões em Dezembro/2026 (3 no total)");
 });

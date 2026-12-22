@@ -393,3 +393,40 @@ export function cobrancaNoMes(cobranca, mes, datas) {
   if (cobranca?.periodo_referencia) return String(cobranca.periodo_referencia).slice(0, 7) === mes;
   return (datas ?? []).some((d) => String(d ?? "").slice(0, 7) === mes);
 }
+
+// Competencia lembrada: o mes escolhido uma vez fica num cookie e as telas de
+// cobranca e sessoes abrem nele. Sem cookie, vale "todos os meses" (null).
+export const COOKIE_COMPETENCIA = "mes_trabalho";
+
+// Qual mes vale: ?mes=YYYY-MM da URL > cookie > todos. "todos" na URL forca todos.
+// Valor que nao for "YYYY-MM" valido (inclusive lista, quando ?mes= se repete) e
+// ignorado.
+export function mesEfetivo({ param, cookie } = {}) {
+  if (param === "todos") return null;
+  return mesFiltroValido(param) ?? mesFiltroValido(cookie);
+}
+
+// Sessao no mes "YYYY-MM" pela data da sessao (so o prefixo, sem fuso). Mes nulo
+// = todos os meses.
+export function sessaoNoMes(sessao, mes) {
+  if (!mes) return true;
+  return String(sessao?.data ?? "").slice(0, 7) === mes;
+}
+
+// Mesmo formato de intervaloDoMes (fim exclusivo), a partir de "YYYY-MM".
+export function intervaloDaCompetencia(mes) {
+  const [ano, numero] = String(mes).split("-").map(Number);
+  return intervaloDoMes(ano, numero);
+}
+
+export function rotuloCompetencia(mes) {
+  const [ano, numero] = String(mes).split("-").map(Number);
+  return `${MESES_ROTULO[numero - 1]}/${ano}`;
+}
+
+// "5 sessões em Dezembro/2026 (38 no total)"; sem `total`, sem o parêntese.
+export function resumoCompetencia({ mes, qtd, total, substantivo }) {
+  const [singular, plural] = substantivo;
+  const base = `${qtd} ${qtd === 1 ? singular : plural} em ${rotuloCompetencia(mes)}`;
+  return total === undefined ? base : `${base} (${total} no total)`;
+}
