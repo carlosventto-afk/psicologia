@@ -139,14 +139,42 @@ function comFalhaNoVinculo(supabase) {
 
 // `linhas` são as linhas de pagamento (formato de resolverRecebimentoSessao); o
 // `reciboId` delas vive na tabela RecebimentoSessao, como no banco, e a listagem o lê de lá.
-function cenario({ linhas = [], recibos = [], emissor = {}, ambiente = "sandbox" } = {}) {
+//
+// R26: o envio reconfere as linhas do recibo (soma de valor_aplicado e data do Recebimento) antes de
+// chamar a Rebots. Para os testes que só querem um recibo em fila válido, o cenário completa sozinho
+// um recibo em fila que nenhuma linha referencia, com UMA linha do mesmo valor e da mesma data
+// (`linhasDosRecibosEmFila: false` desliga; os testes de divergência passam as linhas à mão).
+function cenario({ linhas = [], recibos = [], emissor = {}, ambiente = "sandbox", linhasDosRecibosEmFila = true } = {}) {
+  const linhasDoBanco = linhas.map((l) => ({
+    id: l.pagamentoId,
+    recibo_receita_saude: l.reciboId ?? null,
+    carne_leao_gerado_em: l.jaGerado ?? null,
+    valor_aplicado: l.valor,
+    recebimento: l.recebimentoId,
+  }));
+  const recebimentos = [];
+  const garantirRecebimento = (id, data) => {
+    if (id != null && !recebimentos.some((r) => r.id === id)) recebimentos.push({ id, data_recebimento: data });
+  };
+  for (const l of linhas) garantirRecebimento(l.recebimentoId, l.dataPagamento);
+  if (linhasDosRecibosEmFila) {
+    for (const r of recibos) {
+      if (r.status !== "fila" || r.recebimento == null) continue;
+      if (linhasDoBanco.some((l) => l.recibo_receita_saude === r.id)) continue;
+      linhasDoBanco.push({
+        id: 90000 + r.id,
+        recibo_receita_saude: r.id,
+        carne_leao_gerado_em: null,
+        valor_aplicado: r.valor,
+        recebimento: r.recebimento,
+      });
+      garantirRecebimento(r.recebimento, r.data_pagamento);
+    }
+  }
   const tabelas = {
     ReciboReceitaSaude: recibos,
-    RecebimentoSessao: linhas.map((l) => ({
-      id: l.pagamentoId,
-      recibo_receita_saude: l.reciboId ?? null,
-      carne_leao_gerado_em: l.jaGerado ?? null,
-    })),
+    RecebimentoSessao: linhasDoBanco,
+    Recebimento: recebimentos,
     ReceitaSaudeEmissor: [emissorBase(emissor)],
   };
   const supabase = comIndiceParcial(criarFakeSupabase(tabelas, { autoId: { ReciboReceitaSaude: "id" } }));
@@ -1227,4 +1255,198 @@ test("criarRecibosElegiveis: compensação que funciona não registra erro nenhu
   await criarRecibosElegiveis(comFalhaNoVinculo(c.supabase), OWNER, c.deps);
   assert.equal(recibosDe(c).length, 0);
   assert.deepEqual(erros, []);
+});
+
+// ------------------------------------------------------------------ enviarRecibo reconfere o pagamento (R26)
+
+// O recibo em fila (ou em erro reenviável, parado por dias) guarda o valor e a data de quando foi
+// criado; o pagamento pode ter sido corrigido ou apagado nesse intervalo. Depois de reivindicar
+// (quando os gatilhos do banco já travam o pagamento) e antes de chamar a Rebots, o envio relê as
+// linhas do recibo e compara a soma de valor_aplicado (em centavos) e a data do recebimento.
+const MENSAGEM_PAGAMENTO_MUDOU = "O pagamento mudou depois de o recibo ser criado; use Emitir de novo";
+
+// Recibo 1 (R$ 150,50, 10/12/2026) com duas linhas de R$ 100,00 e R$ 50,50.
+function cenarioDoPagamento({ valorA = 100, valorB = 50.5, reciboValor = "150.50", reciboExtra = {} } = {}) {
+  return cenario({
+    recibos: [recibo({ id: 1, valor: reciboValor, ...reciboExtra })],
+    linhas: [
+      linha({ pagamentoId: 1, reciboId: 1, valor: valorA, dataAtendimento: "2026-12-05" }),
+      linha({ pagamentoId: 2, reciboId: 1, valor: valorB, dataAtendimento: "2026-12-12" }),
+    ],
+  });
+}
+
+function assertErroDefinitivoPorPagamentoMudado(c, cliente) {
+  assert.equal(cliente.chamadas.emitir.length, 0, "a Rebots nunca é chamada com o valor velho");
+  const r = recibosDe(c)[0];
+  assert.equal(r.status, "erro");
+  assert.equal(r.erro_reenviavel, false, "definitivo: só Emitir de novo resolve");
+  assert.equal(r.erro_mensagem, MENSAGEM_PAGAMENTO_MUDOU);
+  assert.equal(r.erro_codigo, null);
+  assert.equal(r.tentativas_envio, 1);
+  assert.notEqual(r.updated_at, "2026-12-10T12:00:00.000Z", "toda escrita grava updated_at");
+}
+
+test("enviarRecibo (R26): pagamento igual ao snapshot (com soma em centavos, sem erro de ponto flutuante) envia normalmente", async () => {
+  const c = cenarioDoPagamento();
+  const cliente = clienteFalso();
+  assert.equal(await enviarRecibo(c.supabase, cliente, 1), "enviado");
+  assert.equal(cliente.chamadas.emitir.length, 1);
+  assert.equal(recibosDe(c)[0].status, "processando");
+
+  // 0,1 + 0,2 = 0,30000000000000004 em ponto flutuante; em centavos fecha com os R$ 0,30 do recibo.
+  const deriva = cenarioDoPagamento({ valorA: 0.1, valorB: 0.2, reciboValor: "0.30" });
+  const outro = clienteFalso();
+  assert.equal(await enviarRecibo(deriva.supabase, outro, 1), "enviado");
+  assert.equal(outro.chamadas.emitir.length, 1);
+});
+
+test("enviarRecibo (R26): valor do pagamento corrigido depois da criação vira erro definitivo, sem chamar a Rebots", async () => {
+  const c = cenarioDoPagamento({ valorA: 90 });
+  const cliente = clienteFalso();
+
+  assert.equal(await enviarRecibo(c.supabase, cliente, 1), "erro");
+
+  assertErroDefinitivoPorPagamentoMudado(c, cliente);
+});
+
+test("enviarRecibo (R26): data do recebimento corrigida depois da criação vira erro definitivo, sem chamar a Rebots", async () => {
+  const c = cenarioDoPagamento();
+  c.tabelas.Recebimento.find((r) => r.id === 10).data_recebimento = "2026-12-11";
+  const cliente = clienteFalso();
+
+  assert.equal(await enviarRecibo(c.supabase, cliente, 1), "erro");
+
+  assertErroDefinitivoPorPagamentoMudado(c, cliente);
+});
+
+test("enviarRecibo (R26): linha de pagamento removida (uma das duas, ou todas) vira erro definitivo", async () => {
+  const umaSo = cenarioDoPagamento();
+  umaSo.tabelas.RecebimentoSessao.splice(1, 1);
+  const clienteA = clienteFalso();
+  assert.equal(await enviarRecibo(umaSo.supabase, clienteA, 1), "erro");
+  assertErroDefinitivoPorPagamentoMudado(umaSo, clienteA);
+
+  const nenhuma = cenario({ recibos: [recibo({ id: 1 })], linhasDosRecibosEmFila: false });
+  const clienteB = clienteFalso();
+  assert.equal(await enviarRecibo(nenhuma.supabase, clienteB, 1), "erro");
+  assertErroDefinitivoPorPagamentoMudado(nenhuma, clienteB);
+});
+
+test("enviarRecibo (R26): recibo sem o recebimento no banco (apagado entre a leitura e a conferência) também não é enviado", async () => {
+  const c = cenarioDoPagamento();
+  c.tabelas.Recebimento.length = 0;
+  const cliente = clienteFalso();
+  assert.equal(await enviarRecibo(c.supabase, cliente, 1), "erro");
+  assertErroDefinitivoPorPagamentoMudado(c, cliente);
+});
+
+test("enviarRecibo (R26): só contam as linhas DESTE recibo", async () => {
+  const c = cenario({
+    recibos: [recibo({ id: 1, valor: 100 }), recibo({ id: 2, valor: 80, recebimento: 11, paciente: 21 })],
+    linhas: [
+      linha({ pagamentoId: 1, reciboId: 1, valor: 100 }),
+      linha({ pagamentoId: 2, reciboId: 2, valor: 80, recebimentoId: 11, pacienteId: 21 }),
+    ],
+  });
+  const cliente = clienteFalso();
+  assert.equal(await enviarRecibo(c.supabase, cliente, 1), "enviado");
+  assert.equal(cliente.chamadas.emitir.length, 1);
+  assert.equal(cliente.chamadas.emitir[0].receiptId, 1);
+});
+
+test("enviarRecibo (R26): o erro por pagamento mudado libera o lugar, e Emitir de novo cria o recibo com os valores atuais", async () => {
+  const c = cenario({
+    ambiente: "producao",
+    recibos: [recibo({ id: 1, ambiente: "producao" })],
+    linhas: [linha({ pagamentoId: 1, reciboId: 1, valor: 90 })],
+    emissor: { emissor_ambiente: "producao" },
+  });
+  assert.equal(await enviarRecibo(c.supabase, clienteFalso(), 1), "erro");
+
+  const r = await emitirDeNovo(c.supabase, 1, c.deps);
+
+  assert.equal(typeof r.novoId, "number");
+  const novo = recibosDe(c).find((x) => x.id === r.novoId);
+  assert.equal(novo.status, "fila");
+  assert.equal(novo.valor, 90);
+  assert.deepEqual(vinculos(c), [[1, r.novoId]]);
+});
+
+test("reenviarCorrigido (R26): o recibo de erro reenviável parado por dias, com o pagamento mudado, não é reenviado com o valor velho", async () => {
+  const c = cenario({
+    recibos: [recibo({ id: 7, status: "erro", erro_reenviavel: true, erro_codigo: "31", erro_mensagem: "bloqueio" })],
+    linhas: [linha({ pagamentoId: 1, reciboId: 7, valor: 120 })],
+  });
+  const cliente = clienteFalso();
+
+  assert.deepEqual(await reenviarCorrigido(c.supabase, 7), { ok: true });
+  assert.equal(recibosDe(c)[0].status, "fila");
+  assert.equal(await enviarRecibo(c.supabase, cliente, 7), "erro");
+
+  assert.equal(cliente.chamadas.emitir.length, 0);
+  assert.equal(recibosDe(c)[0].status, "erro");
+  assert.equal(recibosDe(c)[0].erro_reenviavel, false);
+  assert.equal(recibosDe(c)[0].erro_mensagem, MENSAGEM_PAGAMENTO_MUDOU);
+});
+
+test("enviarRecibo (R26): erro de banco ao reler as linhas adia e devolve o recibo à fila, sem erro definitivo nem chamar a Rebots", async (t) => {
+  for (const tabela of ["RecebimentoSessao", "Recebimento"]) {
+    const erros = capturarErros(t);
+    const c = cenarioDoPagamento();
+    const supabase = comFalhaDeBanco(c.supabase, { tabela, op: "select" });
+    const cliente = clienteFalso();
+
+    assert.equal(await enviarRecibo(supabase, cliente, 1), "adiado", tabela);
+
+    assert.equal(cliente.chamadas.emitir.length, 0, tabela);
+    assert.equal(recibosDe(c)[0].status, "fila", `${tabela}: repetível`);
+    assert.equal(recibosDe(c)[0].erro_mensagem, null, tabela);
+    assert.equal(recibosDe(c)[0].erro_reenviavel, false, tabela);
+    assertLogDeBanco(erros);
+    t.mock.restoreAll();
+  }
+});
+
+test("enviarRecibo (R26): se gravar o erro por pagamento mudado falhar no banco, o recibo volta à fila e adia (nada de erro definitivo por causa do banco)", async (t) => {
+  const erros = capturarErros(t);
+  const c = cenarioDoPagamento({ valorA: 90 });
+  const supabase = comFalhaDeBanco(c.supabase, { tabela: "ReciboReceitaSaude", op: "update", quando: (q) => q.patch?.status === "erro" });
+  const cliente = clienteFalso();
+
+  assert.equal(await enviarRecibo(supabase, cliente, 1), "adiado");
+
+  assert.equal(cliente.chamadas.emitir.length, 0);
+  assert.equal(recibosDe(c)[0].status, "fila");
+  assertLogDeBanco(erros);
+});
+
+test("enviarRecibo (R26): se o callback mudou o recibo no meio, o erro por pagamento mudado não o sobrescreve (pulado)", async () => {
+  const c = cenarioDoPagamento({ valorA: 90 });
+  // Simula outro processo que muda o recibo logo depois de a reivindicação valer: a gravação do
+  // erro é condicional ao estado da tentativa e perde.
+  const original = c.supabase.from.bind(c.supabase);
+  let leituras = 0;
+  const supabase = {
+    ...c.supabase,
+    from(nome) {
+      const consulta = original(nome);
+      if (nome !== "RecebimentoSessao" || consulta.op !== "select") return consulta;
+      const executar = consulta.executar.bind(consulta);
+      consulta.executar = () => {
+        leituras += 1;
+        recibosDe(c)[0].status = "emitido";
+        return executar();
+      };
+      return consulta;
+    },
+  };
+  const cliente = clienteFalso();
+
+  assert.equal(await enviarRecibo(supabase, cliente, 1), "pulado");
+
+  assert.ok(leituras >= 1);
+  assert.equal(recibosDe(c)[0].status, "emitido", "o resultado que já estava gravado fica");
+  assert.equal(recibosDe(c)[0].erro_mensagem, null);
+  assert.equal(cliente.chamadas.emitir.length, 0);
 });

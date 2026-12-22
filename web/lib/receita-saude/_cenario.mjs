@@ -169,7 +169,10 @@ export const logMudo = { error() {}, info() {}, warn() {} };
 
 /**
  * `linhas` são as linhas de pagamento; a linha pode trazer `_owner` (padrão OWNER) para dizer de
- * quem é. O `reciboId` delas vive na tabela RecebimentoSessao, como no banco.
+ * quem é. O `reciboId` delas vive na tabela RecebimentoSessao, como no banco, junto com o
+ * `valor_aplicado` e o `recebimento` (e a data, na tabela Recebimento): o envio reconfere esses
+ * dados contra o snapshot do recibo (R26). Um recibo em fila que nenhuma linha referencia ganha
+ * sozinho UMA linha do mesmo valor e data, para os testes que só querem um recibo válido.
  * `listarLinhasDe(owner)` é a fábrica da varredura; `listarLinhas` é a já presa a OWNER.
  */
 export function criarCenario({
@@ -181,9 +184,32 @@ export function criarCenario({
   pacientes,
   maxLinhas,
 } = {}) {
+  const linhasDoBanco = linhas.map((l) => ({
+    id: l.pagamentoId,
+    recibo_receita_saude: l.reciboId ?? null,
+    valor_aplicado: l.valor,
+    recebimento: l.recebimentoId,
+  }));
+  const recebimentos = [];
+  const garantirRecebimento = (id, data) => {
+    if (id != null && !recebimentos.some((r) => r.id === id)) recebimentos.push({ id, data_recebimento: data });
+  };
+  for (const l of linhas) garantirRecebimento(l.recebimentoId, l.dataPagamento);
+  for (const r of recibos) {
+    if (r.status !== "fila" || r.recebimento == null) continue;
+    if (linhasDoBanco.some((l) => l.recibo_receita_saude === r.id)) continue;
+    linhasDoBanco.push({
+      id: 90000 + r.id,
+      recibo_receita_saude: r.id,
+      valor_aplicado: r.valor,
+      recebimento: r.recebimento,
+    });
+    garantirRecebimento(r.recebimento, r.data_pagamento);
+  }
   const tabelas = {
     ReciboReceitaSaude: recibos,
-    RecebimentoSessao: linhas.map((l) => ({ id: l.pagamentoId, recibo_receita_saude: l.reciboId ?? null })),
+    RecebimentoSessao: linhasDoBanco,
+    Recebimento: recebimentos,
     ReceitaSaudeEmissor: emissores ?? [emissorBase({ emissor_ambiente: ambiente })],
     Usuarios: usuarios ?? [
       { id_user: OWNER, nome: "Ana Profissional", email: "profissional@example.com", role: "psicologo" },

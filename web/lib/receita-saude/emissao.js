@@ -21,6 +21,7 @@
 //
 // Imports relativos, para rodar sob `node --test` sem o alias "@/".
 
+import { paraCentavos } from "../cobranca.js";
 import { agruparEmRecibos } from "./agrupamento.js";
 import { dataBrasilia } from "./consumo.js";
 import { cpfComDigitosValidos, montarDescricao, validarRecibo } from "./validacao.js";
@@ -29,6 +30,7 @@ const TABELA = "ReciboReceitaSaude";
 // A Rebots já tem esse receipt_id: o resultado virá pelo callback, como se tivesse aceitado.
 const CODIGO_JA_RECEBIDO = "RECEIPT_ERROR_023";
 const MOTIVO_CPF_EMISSOR = "CPF do emissor ausente ou inválido";
+const MOTIVO_PAGAMENTO_MUDOU = "O pagamento mudou depois de o recibo ser criado; use Emitir de novo";
 
 const EMISSORES = "ReceitaSaudeEmissor";
 const PREFIXO_LOG = "[receita-saude/emissao]";
@@ -72,6 +74,31 @@ async function lerEmissor(supabase, owner) {
   const { data, error } = await supabase.from(EMISSORES).select("*").eq("owner", owner).maybeSingle();
   if (error) throw new ErroDeBanco("ler o emissor", EMISSORES, error);
   return data ?? null;
+}
+
+// O pagamento de um recibo ainda é o do snapshot? (R26) Relê as linhas de pagamento ligadas ao
+// recibo (a soma de valor_aplicado, em centavos) e a data do recebimento e compara com o `valor`
+// e a `data_pagamento` do recibo. Os gatilhos do banco só travam o pagamento de um recibo em
+// processando/emitido/cancelando; um recibo parado em fila ou em erro reenviável (por exemplo
+// bloqueado pelo código 31 por dias) guarda valores velhos. Sem linha, ou sem o recebimento, também
+// não confere. Lança ErroDeBanco se o banco falhar (então nada se sabe sobre o pagamento).
+async function pagamentoConfereComRecibo(supabase, recibo) {
+  const { data: linhas, error } = await supabase
+    .from("RecebimentoSessao")
+    .select("id, valor_aplicado")
+    .eq("recibo_receita_saude", recibo.id);
+  if (error) throw new ErroDeBanco("reler os pagamentos do recibo", "RecebimentoSessao", error);
+  if (!linhas?.length) return false;
+  const centavos = linhas.reduce((soma, l) => soma + paraCentavos(l.valor_aplicado), 0);
+  if (centavos !== paraCentavos(recibo.valor)) return false;
+
+  const { data: recebimento, error: erroRecebimento } = await supabase
+    .from("Recebimento")
+    .select("id, data_recebimento")
+    .eq("id", recibo.recebimento)
+    .maybeSingle();
+  if (erroRecebimento) throw new ErroDeBanco("reler o recebimento do recibo", "Recebimento", erroRecebimento);
+  return recebimento != null && String(recebimento.data_recebimento) === String(recibo.data_pagamento);
 }
 
 // Devolve à fila um recibo que esta tentativa reivindicou (a Rebots não o aceitou, ou o erro
@@ -193,8 +220,9 @@ export async function criarRecibosElegiveis(supabase, owner, { hoje, ambiente, l
 }
 
 // Envia à Rebots um recibo em fila. "enviado": a Rebots recebeu (resultado por callback);
-// "pulado": não era a hora ou outro processo pegou; "erro": recusa definitiva; "adiado":
-// falha passageira, o recibo volta para a fila e a varredura repete.
+// "pulado": não era a hora ou outro processo pegou; "erro": recusa definitiva (da Rebots, ou do
+// próprio envio quando o pagamento mudou depois de o recibo ser criado: R26); "adiado": falha
+// passageira, o recibo volta para a fila e a varredura repete.
 // Não confere `emissao_automatica`: quem chama decide se envia (o botão Emitir envia mesmo
 // com a chave desligada).
 export async function enviarRecibo(supabase, cliente, reciboId) {
@@ -258,6 +286,35 @@ export async function enviarRecibo(supabase, cliente, reciboId) {
   }
   if (!reivindicou) return "pulado";
 
+  // R26: já reivindicado (os gatilhos do banco travam o pagamento a partir daqui) e antes de chamar
+  // a Rebots, confere se o pagamento ainda é o do snapshot. Mudou: erro definitivo (libera o lugar
+  // do índice único; o profissional usa "Emitir de novo", que relê os dados atuais). Falha do banco
+  // na conferência não diz nada sobre o pagamento: volta para a fila, repetível.
+  const destaTentativa = { status: "processando", tentativas_envio: tentativa + 1 };
+  let confere;
+  try {
+    confere = await pagamentoConfereComRecibo(supabase, recibo);
+  } catch (erro) {
+    registrarErro(`recibo ${reciboId}: envio: conferência do pagamento`, erro);
+    await devolverParaFila(supabase, reciboId, destaTentativa, "voltar para a fila falhou");
+    return "adiado";
+  }
+  if (!confere) {
+    try {
+      const marcou = await atualizarSe(supabase, reciboId, destaTentativa, {
+        status: "erro",
+        erro_codigo: null,
+        erro_mensagem: MOTIVO_PAGAMENTO_MUDOU,
+        erro_reenviavel: false,
+      });
+      return marcou ? "erro" : "pulado";
+    } catch (erro) {
+      registrarErro(`recibo ${reciboId}: envio: gravação do erro de pagamento mudado`, erro);
+      await devolverParaFila(supabase, reciboId, destaTentativa, "voltar para a fila falhou");
+      return "adiado";
+    }
+  }
+
   const resultado = await chamarRebots(() =>
     cliente.emitir({
       issuerCode: emissor.issuer_code,
@@ -272,7 +329,6 @@ export async function enviarRecibo(supabase, cliente, reciboId) {
   if (resultado.ok || (resultado.tipo === "conflito" && resultado.codigo === CODIGO_JA_RECEBIDO)) return "enviado";
 
   // Só mexe se o recibo ainda é desta tentativa: o callback do sandbox pode já ter gravado.
-  const destaTentativa = { status: "processando", tentativas_envio: tentativa + 1 };
   if (resultado.tipo === "temporario" || resultado.tipo === "auth") {
     await devolverParaFila(supabase, reciboId, destaTentativa, "voltar para a fila falhou");
     return "adiado";
