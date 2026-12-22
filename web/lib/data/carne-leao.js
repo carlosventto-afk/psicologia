@@ -5,15 +5,18 @@ import { formatarNomePaciente } from "@/lib/formatar-nome-paciente";
 import { documentoDoRecebimento } from "@/lib/cobranca";
 import { responsavelParaTomador, normalizarTelefoneWhatsapp } from "@/lib/nota-fiscal";
 import { lerEmPaginas } from "@/lib/ler-em-paginas";
+import { linhaOcupadaPorRecibo } from "../receita-saude/agrupamento.js";
 
 // pagamentoId aqui é o id de RecebimentoSessao (nao mais PagamentoSessao) —
 // nome do campo mantido de proposito pra nao exigir mudanca nos 3
 // consumidores que so repassam esse id sem exibir o nome do campo.
 //
 // recebimento e recibo_receita_saude (ids) e os contatos (email, telefone) servem
-// ao Receita Saúde: agrupar as linhas em recibos e avisar quem pagou.
+// ao Receita Saúde: agrupar as linhas em recibos e avisar quem pagou. O embed Recibo traz
+// só o status do recibo da Rebots (FK recibo_receita_saude): é com ele que a exportação do
+// Carnê-Leão deixa de fora a linha que já tem recibo ativo (linhaOcupadaPorRecibo).
 const SELECT_RECEBIMENTO_SESSAO =
-  "id, valor_aplicado, carne_leao_gerado_em, recebimento, recibo_receita_saude, Recebimento!inner(data_recebimento, Cobranca(tipo_documento), ResponsavelFinanceiro:responsavel_financeiro(nome, cpf_cnpj, email, telefone, paciente_vinculado, Paciente:paciente_vinculado(cpf, email, telefone))), Sessao!inner(data, Paciente!inner(id, nome, apelido, cpf, documento, email, telefone))";
+  "id, valor_aplicado, carne_leao_gerado_em, recebimento, recibo_receita_saude, Recibo:ReciboReceitaSaude!recibo_receita_saude(status), Recebimento!inner(data_recebimento, Cobranca(tipo_documento), ResponsavelFinanceiro:responsavel_financeiro(nome, cpf_cnpj, email, telefone, paciente_vinculado, Paciente:paciente_vinculado(cpf, email, telefone))), Sessao!inner(data, Paciente!inner(id, nome, apelido, cpf, documento, email, telefone))";
 
 // Recebimento de cobranca segue o documento dela; avulso, o cadastro do paciente.
 // O documento depende de duas tabelas, entao o filtro e feito aqui e nao na consulta.
@@ -78,6 +81,8 @@ export function resolverRecebimentoSessao(rs) {
     recebimentoId: comoNumero(rs.recebimento),
     pacienteId: comoNumero(paciente.id),
     reciboId: comoNumero(rs.recibo_receita_saude),
+    // null sem recibo, ou se o embed não veio (RLS): linhaOcupadaPorRecibo trata como presa.
+    reciboStatus: rs.Recibo?.status ?? null,
     ...contatoDeQuemPaga({ responsavel, paciente, ehProprio }),
   };
 }
@@ -113,6 +118,9 @@ function montarQueryDoPeriodo(supabase, { dataInicio, dataFim }, opcoes) {
   return query;
 }
 
+// Alimenta o arquivo do Carnê-Leão (tela e envio automático). A linha com recibo ativo da Rebots
+// (linhaOcupadaPorRecibo) fica fora de elegiveis e de semCpf, para o mesmo pagamento não ser
+// declarado por Rebots e por arquivo; vem à parte em comRecibo, para a tela dizer quantas são.
 export async function listarPagamentosElegiveis({ dataInicio, dataFim }, opcoes = {}) {
   const supabase = await abrirClient(opcoes, "listarPagamentosElegiveis");
 
@@ -123,17 +131,22 @@ export async function listarPagamentosElegiveis({ dataInicio, dataFim }, opcoes 
     .map(resolverRecebimentoSessao)
     .sort((a, b) => String(a.dataPagamento).localeCompare(String(b.dataPagamento)));
 
+  const comRecibo = resolvidos.filter(linhaOcupadaPorRecibo);
+  const livres = resolvidos.filter((p) => !linhaOcupadaPorRecibo(p));
+
   return {
-    elegiveis: resolvidos.filter(elegivel),
-    semCpf: resolvidos.filter((p) => !elegivel(p)),
+    elegiveis: livres.filter(elegivel),
+    semCpf: livres.filter((p) => !elegivel(p)),
+    comRecibo,
   };
 }
 
 // Linhas de pagamento do período que usam Receita Saúde (documento "recibo"), para
 // agruparEmRecibos (lib/receita-saude/agrupamento.js). Diferente de
 // listarPagamentosElegiveis, NÃO descarta quem está sem CPF válido: a validação
-// local do recibo é quem recusa, com a razão à mostra. Mesmas opções:
-// opcoes.supabase (service-role) exige opcoes.ownerId.
+// local do recibo é quem recusa, com a razão à mostra, e NÃO tira a linha que já tem
+// recibo (a criação de recibos precisa vê-la para nunca criar outro por cima).
+// Mesmas opções: opcoes.supabase (service-role) exige opcoes.ownerId.
 export async function listarLinhasParaRecibo({ dataInicio, dataFim }, opcoes = {}) {
   const supabase = await abrirClient(opcoes, "listarLinhasParaRecibo");
 
@@ -146,6 +159,8 @@ export async function listarLinhasParaRecibo({ dataInicio, dataFim }, opcoes = {
     .sort((a, b) => String(a.dataPagamento).localeCompare(String(b.dataPagamento)));
 }
 
+// Pagamentos escolhidos na tela, para montar o arquivo do Carnê-Leão. Descarta, sem aviso, a linha
+// que ganhou recibo ativo da Rebots depois de a tela ser aberta (linhaOcupadaPorRecibo).
 export async function buscarPagamentosPorIds(ids, { dataInicio, dataFim }) {
   if (ids.length === 0) return [];
 
@@ -161,7 +176,8 @@ export async function buscarPagamentosPorIds(ids, { dataInicio, dataFim }) {
 
   return normalizarIdsLista(data.filter(usaReceitaSaude), ["id"])
     .map(resolverRecebimentoSessao)
-    .filter(elegivel);
+    .filter(elegivel)
+    .filter((p) => !linhaOcupadaPorRecibo(p));
 }
 
 // Marca os pagamentos como "já entraram num TXT do Carnê-Leão" — chamado

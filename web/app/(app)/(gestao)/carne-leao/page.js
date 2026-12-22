@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { listarPagamentosElegiveis } from "@/lib/data/carne-leao";
 import { buscarUsuarioAtual } from "@/lib/data/usuario";
+import { buscarEmissor } from "@/lib/data/receita-saude";
 import { calcularPeriodo, hojeISO, deslocarData, formatarRotuloPeriodo } from "@/lib/periodo-agenda";
 import CarneLeaoForm from "@/components/CarneLeaoForm";
 import { PLANOS } from "@/lib/planos";
@@ -10,8 +11,10 @@ export default async function PaginaCarneLeao({ searchParams }) {
   const { data = hojeISO() } = await searchParams;
   const { inicio, fim } = calcularPeriodo("mes", data);
 
-  const [usuario, { elegiveis, semCpf }] = await Promise.all([
+  // Sem linha de emissor o profissional está na exportação em arquivo: nada muda na tela.
+  const [usuario, emissor, { elegiveis, semCpf, comRecibo }] = await Promise.all([
     buscarUsuarioAtual(),
+    buscarEmissor(),
     listarPagamentosElegiveis({ dataInicio: inicio, dataFim: fim }),
   ]);
 
@@ -58,6 +61,22 @@ export default async function PaginaCarneLeao({ searchParams }) {
         </Link>
         <span className="text-sm font-bold text-navy ml-2">{rotulo}</span>
       </div>
+
+      {emissor?.modo === "rebots" && (
+        <p className="text-sm text-yellow-800 bg-yellow-50 border border-yellow-200 rounded-lg px-4 py-2">
+          Seus recibos estão sendo emitidos automaticamente; o arquivo serve só para conferência.{" "}
+          <Link href="/receita-saude" className="underline font-semibold">
+            Ver recibos do Receita Saúde
+          </Link>
+        </p>
+      )}
+
+      {comRecibo.length > 0 && (
+        <p className="text-sm text-yellow-800 bg-yellow-50 border border-yellow-200 rounded-lg px-4 py-2">
+          {comRecibo.length} pagamento(s) já têm recibo do Receita Saúde automático e ficaram fora da lista abaixo
+          para não serem declarados duas vezes.
+        </p>
+      )}
 
       {!usuario.cpf && (
         <p className="text-sm text-yellow-800 bg-yellow-50 border border-yellow-200 rounded-lg px-4 py-2">

@@ -4,6 +4,26 @@
 // relativos, para rodar sob `node --test` sem o alias "@/".
 
 import { paraCentavos } from "../cobranca.js";
+import { STATUS_QUE_OCUPAM } from "./constantes.js";
+
+// Recibo que deixa a linha de volta à mão do profissional: com erro ou cancelado, a linha pode
+// ser exportada no arquivo do Carnê-Leão. Complemento de STATUS_QUE_OCUPAM nos status da tabela
+// ReciboReceitaSaude (migration 20261221000001).
+const STATUS_QUE_LIBERAM = ["erro", "cancelado"];
+
+// A exportação do Carnê-Leão deve deixar de fora a linha presa a um recibo ativo da Rebots
+// (fila, processando, emitido, cancelando), senão o mesmo pagamento é declarado por Rebots e por
+// arquivo. Recibo com erro ou cancelado não prende a linha.
+//
+// Conservadora de propósito: com recibo ligado (reciboId) mas status que não veio (embed nulo
+// por RLS ou corrida) ou que o código não conhece, a linha conta como presa. Deixá-la fora do
+// arquivo custa uma conferência; exportá-la duplica a declaração.
+// Recebe a linha de resolverRecebimentoSessao (lib/data/carne-leao.js): { reciboId, reciboStatus }.
+export function linhaOcupadaPorRecibo(linha) {
+  if (linha?.reciboId == null) return false;
+  if (STATUS_QUE_OCUPAM.includes(linha.reciboStatus)) return true;
+  return !STATUS_QUE_LIBERAM.includes(linha.reciboStatus);
+}
 
 // Ignora o que não pode virar recibo agora:
 //  - reciboId: já tem recibo, em qualquer status. Recibo cancelado ou com erro

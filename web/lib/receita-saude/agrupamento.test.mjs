@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { agruparEmRecibos } from "./agrupamento.js";
+import { agruparEmRecibos, linhaOcupadaPorRecibo } from "./agrupamento.js";
 
 const OPCOES = { desdeData: "2027-01-01" };
 
@@ -143,4 +143,42 @@ test("sem linhas devolve lista vazia, e a ordem dos grupos segue a da primeira l
   );
   assert.deepEqual(grupos.map((g) => g.recebimentoId), [12, 11]);
   assert.deepEqual(grupos[0].linhaIds, [1, 3]);
+});
+
+// --- linhaOcupadaPorRecibo: o arquivo do Carnê-Leão não repete o que a Rebots emitiu ---
+
+test("recibo ativo (fila, processando, emitido, cancelando) prende a linha: fica fora do arquivo", () => {
+  for (const reciboStatus of ["fila", "processando", "emitido", "cancelando"]) {
+    assert.equal(linhaOcupadaPorRecibo({ reciboId: 7, reciboStatus }), true, reciboStatus);
+  }
+});
+
+test("recibo com erro ou cancelado não prende a linha: o profissional pode exportá-la", () => {
+  for (const reciboStatus of ["erro", "cancelado"]) {
+    assert.equal(linhaOcupadaPorRecibo({ reciboId: 7, reciboStatus }), false, reciboStatus);
+  }
+});
+
+test("linha sem recibo nunca é presa, mesmo com um status perdido na linha", () => {
+  assert.equal(linhaOcupadaPorRecibo({ reciboId: null, reciboStatus: null }), false);
+  assert.equal(linhaOcupadaPorRecibo({ reciboId: null, reciboStatus: "emitido" }), false);
+  assert.equal(linhaOcupadaPorRecibo({ reciboId: undefined, reciboStatus: undefined }), false);
+  assert.equal(linhaOcupadaPorRecibo({}), false);
+});
+
+test("recibo ligado mas com status que não deu para ler: conservador, a linha fica presa", () => {
+  // Embed nulo (RLS, corrida entre a leitura da linha e a do recibo) ou status que o código
+  // não conhece: errar para o lado de deixar a linha fora do arquivo custa uma conferência;
+  // errar para o outro lado declara o mesmo pagamento duas vezes.
+  assert.equal(linhaOcupadaPorRecibo({ reciboId: 7, reciboStatus: null }), true);
+  assert.equal(linhaOcupadaPorRecibo({ reciboId: 7, reciboStatus: undefined }), true);
+  assert.equal(linhaOcupadaPorRecibo({ reciboId: 7 }), true);
+  assert.equal(linhaOcupadaPorRecibo({ reciboId: 7, reciboStatus: "" }), true);
+  assert.equal(linhaOcupadaPorRecibo({ reciboId: 7, reciboStatus: "status_novo" }), true);
+});
+
+test("aceita a linha inteira de resolverRecebimentoSessao (campos a mais são ignorados)", () => {
+  assert.equal(linhaOcupadaPorRecibo(linha({ reciboId: 7, reciboStatus: "emitido" })), true);
+  assert.equal(linhaOcupadaPorRecibo(linha({ reciboId: 7, reciboStatus: "cancelado" })), false);
+  assert.equal(linhaOcupadaPorRecibo(linha()), false);
 });
