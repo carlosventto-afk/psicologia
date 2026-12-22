@@ -1,0 +1,758 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { criarFakeSupabase } from "./_fake-supabase.mjs";
+import {
+  criarRecibosElegiveis,
+  enviarRecibo,
+  cancelarRecibo,
+  reenviarCorrigido,
+  emitirDeNovo,
+} from "./emissao.js";
+
+// Dados fictícios (o repositório é público).
+const OWNER = "11111111-1111-4111-8111-111111111111";
+const OUTRO_OWNER = "22222222-2222-4222-8222-222222222222";
+const CPF_EMISSOR = "52998224725";
+const CPF_PAGADOR = "11144477735";
+const CPF_PACIENTE = "12345678909";
+const HOJE = "2026-12-21";
+const ATIVADO_EM = "2026-12-01T12:00:00.000Z";
+
+// ------------------------------------------------------------------ fixtures
+
+function linha(extra = {}) {
+  return {
+    pagamentoId: 1,
+    valor: 100,
+    dataPagamento: "2026-12-10",
+    dataAtendimento: "2026-12-05",
+    pacienteNome: "Paciente Teste",
+    pagadorNome: "Pagador Teste",
+    cpfPagador: CPF_PAGADOR,
+    cpfBeneficiario: CPF_PACIENTE,
+    jaGerado: null,
+    recebimentoId: 10,
+    pacienteId: 20,
+    reciboId: null,
+    pagadorEmail: "pagador@example.com",
+    pagadorTelefone: "11999990000",
+    ...extra,
+  };
+}
+
+function recibo(extra = {}) {
+  return {
+    id: 1,
+    owner: OWNER,
+    recebimento: 10,
+    paciente: 20,
+    cpf_pagador: CPF_PAGADOR,
+    cpf_beneficiario: CPF_PACIENTE,
+    pagador_nome: "Pagador Teste",
+    pagador_email: "pagador@example.com",
+    pagador_telefone: "11999990000",
+    valor: 100,
+    data_pagamento: "2026-12-10",
+    descricao: "Atendimento psicologico",
+    ambiente: "sandbox",
+    status: "fila",
+    erro_codigo: null,
+    erro_mensagem: null,
+    erro_reenviavel: false,
+    ultimo_erro: null,
+    tentativas_envio: 0,
+    tentativas_cancelamento: 0,
+    motivo_cancelamento: null,
+    ...extra,
+  };
+}
+
+function emissorBase(extra = {}) {
+  return {
+    owner: OWNER,
+    modo: "rebots",
+    emissao_automatica: true,
+    issuer_code: "psiagente-teste-1",
+    emissor_ambiente: "sandbox",
+    cpf_emissor: CPF_EMISSOR,
+    emissor_ativo_em: ATIVADO_EM,
+    ativado_em: ATIVADO_EM,
+    bloqueio_codigo: null,
+    ...extra,
+  };
+}
+
+// Simula o índice único parcial recibo_ocupa_lugar (o fake só sabe chaves únicas totais):
+// confere na hora de EXECUTAR o insert, que é quando o banco confere.
+const OCUPAM = ["fila", "processando", "emitido", "cancelando"];
+const ocupaLugar = (r) => OCUPAM.includes(r.status) || (r.status === "erro" && r.erro_reenviavel === true);
+
+function comIndiceParcial(fake) {
+  return {
+    ...fake,
+    from(nome) {
+      const consulta = fake.from(nome);
+      if (nome !== "ReciboReceitaSaude") return consulta;
+      const original = consulta.executarInsert.bind(consulta);
+      consulta.executarInsert = (tabela) => {
+        for (const nova of consulta.novas) {
+          const conflito = tabela.some(
+            (l) =>
+              ocupaLugar(l) &&
+              ocupaLugar(nova) &&
+              nova.recebimento != null &&
+              l.recebimento === nova.recebimento &&
+              l.paciente === nova.paciente
+          );
+          if (conflito) {
+            return { data: null, error: { code: "23505", message: 'duplicate key value violates unique constraint "recibo_ocupa_lugar"' } };
+          }
+        }
+        return original(tabela);
+      };
+      return consulta;
+    },
+  };
+}
+
+// Faz falhar a primeira atualização de RecebimentoSessao que aponta para um recibo (o
+// vínculo); as seguintes (a compensação) funcionam.
+function comFalhaNoVinculo(supabase) {
+  let falhou = false;
+  return {
+    ...supabase,
+    from(nome) {
+      const consulta = supabase.from(nome);
+      if (nome !== "RecebimentoSessao") return consulta;
+      const original = consulta.executar.bind(consulta);
+      consulta.executar = () => {
+        if (!falhou && consulta.op === "update" && consulta.patch.recibo_receita_saude != null) {
+          falhou = true;
+          return { data: null, error: { code: "XX000", message: "falha simulada" } };
+        }
+        return original();
+      };
+      return consulta;
+    },
+  };
+}
+
+// `linhas` são as linhas de pagamento (formato de resolverRecebimentoSessao); o
+// `reciboId` delas vive na tabela RecebimentoSessao, como no banco, e a listagem o lê de lá.
+function cenario({ linhas = [], recibos = [], emissor = {}, ambiente = "sandbox" } = {}) {
+  const tabelas = {
+    ReciboReceitaSaude: recibos,
+    RecebimentoSessao: linhas.map((l) => ({ id: l.pagamentoId, recibo_receita_saude: l.reciboId ?? null })),
+    ReceitaSaudeEmissor: [emissorBase(emissor)],
+  };
+  const supabase = comIndiceParcial(criarFakeSupabase(tabelas, { autoId: { ReciboReceitaSaude: "id" } }));
+  const periodos = [];
+  const listarLinhas = async (periodo) => {
+    periodos.push(periodo);
+    return linhas
+      .map((l) => ({ ...l, reciboId: tabelas.RecebimentoSessao.find((r) => r.id === l.pagamentoId).recibo_receita_saude }))
+      .filter((l) => l.dataPagamento >= periodo.dataInicio && l.dataPagamento <= periodo.dataFim);
+  };
+  const deps = { hoje: HOJE, ambiente, listarLinhas, emissor: tabelas.ReceitaSaudeEmissor[0] };
+  return { tabelas, supabase, listarLinhas, periodos, deps };
+}
+
+// Cliente da Rebots falso: nunca lança (como o real) e registra as chamadas.
+function clienteFalso({ emitir, cancelar } = {}) {
+  const chamadas = { emitir: [], cancelar: [] };
+  return {
+    chamadas,
+    async emitir(params) {
+      chamadas.emitir.push(params);
+      await Promise.resolve();
+      return emitir ? emitir(params) : { ok: true, dados: {} };
+    },
+    async cancelar(params) {
+      chamadas.cancelar.push(params);
+      await Promise.resolve();
+      return cancelar ? cancelar(params) : { ok: true, dados: {} };
+    },
+  };
+}
+
+const falha = (tipo, codigo = null, mensagem = `falha ${tipo}`) => ({ ok: false, tipo, status: 0, codigo, mensagem });
+
+const recibosDe = (c) => c.tabelas.ReciboReceitaSaude;
+const vinculos = (c) => c.tabelas.RecebimentoSessao.map((r) => [r.id, r.recibo_receita_saude]);
+
+// Dois grupos válidos: (recebimento 10, paciente 20) com 2 linhas e (recebimento 11, paciente 21) com 1.
+function doisGrupos() {
+  return [
+    linha({ pagamentoId: 1, valor: 100, dataAtendimento: "2026-12-05" }),
+    linha({ pagamentoId: 2, valor: 50.5, dataAtendimento: "2026-12-12" }),
+    linha({ pagamentoId: 3, valor: 80, recebimentoId: 11, pacienteId: 21, dataPagamento: "2026-12-11", pagadorNome: "Outro Pagador" }),
+  ];
+}
+
+// ------------------------------------------------------------------ criarRecibosElegiveis
+
+test("criarRecibosElegiveis: dois grupos válidos viram dois recibos em fila, com o snapshot e as linhas ligadas", async () => {
+  const c = cenario({ linhas: doisGrupos() });
+  const r = await criarRecibosElegiveis(c.supabase, OWNER, c.deps);
+
+  assert.equal(recibosDe(c).length, 2);
+  assert.deepEqual(r.criados, recibosDe(c).map((x) => x.id));
+  assert.deepEqual(r.pendencias, []);
+  assert.deepEqual(c.periodos, [{ dataInicio: "2026-12-01", dataFim: HOJE }]);
+
+  const [a, b] = recibosDe(c);
+  assert.deepEqual(
+    { ...a },
+    {
+      id: a.id,
+      owner: OWNER,
+      recebimento: 10,
+      paciente: 20,
+      cpf_pagador: CPF_PAGADOR,
+      cpf_beneficiario: CPF_PACIENTE,
+      pagador_nome: "Pagador Teste",
+      pagador_email: "pagador@example.com",
+      pagador_telefone: "11999990000",
+      valor: 150.5,
+      data_pagamento: "2026-12-10",
+      descricao: "Atendimentos psicologicos realizados em: 05/12/2026, 12/12/2026",
+      ambiente: "sandbox",
+      status: "fila",
+    }
+  );
+  assert.equal(b.recebimento, 11);
+  assert.equal(b.paciente, 21);
+  assert.equal(b.descricao, "Atendimento psicologico");
+  assert.equal(b.valor, 80);
+  assert.deepEqual(vinculos(c), [[1, a.id], [2, a.id], [3, b.id]]);
+});
+
+test("criarRecibosElegiveis: o ambiente vem do contexto, não do emissor", async () => {
+  const c = cenario({ linhas: [linha()], ambiente: "producao" });
+  await criarRecibosElegiveis(c.supabase, OWNER, c.deps);
+  assert.equal(recibosDe(c)[0].ambiente, "producao");
+});
+
+test("criarRecibosElegiveis: chamar de novo não cria nada (as linhas já têm recibo)", async () => {
+  const c = cenario({ linhas: doisGrupos() });
+  await criarRecibosElegiveis(c.supabase, OWNER, c.deps);
+  const segunda = await criarRecibosElegiveis(c.supabase, OWNER, c.deps);
+  assert.deepEqual(segunda, { criados: [], pendencias: [] });
+  assert.equal(recibosDe(c).length, 2);
+});
+
+test("criarRecibosElegiveis: a descrição usa a montarDescricao de validacao.js (datas repetidas contam uma vez)", async () => {
+  const c = cenario({
+    linhas: [linha({ pagamentoId: 1, dataAtendimento: "2026-12-05" }), linha({ pagamentoId: 2, dataAtendimento: "2026-12-05" })],
+  });
+  await criarRecibosElegiveis(c.supabase, OWNER, c.deps);
+  assert.equal(recibosDe(c)[0].descricao, "Atendimento psicologico");
+});
+
+test("criarRecibosElegiveis: pagador igual ao emissor não insere nada, vira pendência e a Rebots nunca é chamada", async () => {
+  const cliente = clienteFalso();
+  const c = cenario({ linhas: [linha({ cpfPagador: CPF_EMISSOR })] });
+  const r = await criarRecibosElegiveis(c.supabase, OWNER, c.deps);
+
+  assert.deepEqual(r.criados, []);
+  assert.equal(r.pendencias.length, 1);
+  assert.equal(r.pendencias[0].recebimentoId, 10);
+  assert.equal(r.pendencias[0].pacienteId, 20);
+  assert.match(r.pendencias[0].motivo, /pagador/i);
+  assert.equal(recibosDe(c).length, 0);
+  assert.deepEqual(c.supabase.operacoes, []);
+  assert.equal(cliente.chamadas.emitir.length, 0);
+  assert.deepEqual(vinculos(c), [[1, null]]);
+});
+
+test("criarRecibosElegiveis: um grupo inválido não impede os válidos", async () => {
+  const c = cenario({
+    linhas: [linha({ pagamentoId: 1, cpfPagador: "11111111111" }), linha({ pagamentoId: 2, recebimentoId: 11, pacienteId: 21 })],
+  });
+  const r = await criarRecibosElegiveis(c.supabase, OWNER, c.deps);
+  assert.equal(r.criados.length, 1);
+  assert.equal(recibosDe(c)[0].recebimento, 11);
+  assert.equal(r.pendencias.length, 1);
+  assert.equal(r.pendencias[0].recebimentoId, 10);
+  assert.deepEqual(vinculos(c), [[1, null], [2, recibosDe(c)[0].id]]);
+});
+
+test("criarRecibosElegiveis: violação do índice único (23505) é ignorada sem lançar nem virar pendência", async () => {
+  // Já existe um recibo ocupando (10, 20), mas as linhas ainda não apontam para ele.
+  const c = cenario({ linhas: [linha()], recibos: [recibo({ id: 5, status: "processando" })] });
+  const r = await criarRecibosElegiveis(c.supabase, OWNER, c.deps);
+  assert.deepEqual(r, { criados: [], pendencias: [] });
+  assert.equal(recibosDe(c).length, 1);
+  assert.deepEqual(vinculos(c), [[1, null]]);
+});
+
+test("criarRecibosElegiveis: dois processos ao mesmo tempo criam cada recibo uma só vez", async () => {
+  const c = cenario({ linhas: doisGrupos() });
+  const [a, b] = await Promise.all([
+    criarRecibosElegiveis(c.supabase, OWNER, c.deps),
+    criarRecibosElegiveis(c.supabase, OWNER, c.deps),
+  ]);
+  assert.equal(recibosDe(c).length, 2);
+  assert.deepEqual([...a.criados, ...b.criados].sort(), recibosDe(c).map((x) => x.id).sort());
+  assert.deepEqual(a.pendencias, []);
+  assert.deepEqual(b.pendencias, []);
+  const donos = vinculos(c).map(([, recibo]) => recibo);
+  assert.ok(donos.every((id) => id !== null));
+});
+
+test("criarRecibosElegiveis: só entram pagamentos a partir do dia de ativação em Brasília", async () => {
+  // 02:00 UTC de 10/12 ainda é 23:00 de 09/12 em Brasília.
+  const c = cenario({
+    emissor: { ativado_em: "2026-12-10T02:00:00.000Z" },
+    linhas: [
+      linha({ pagamentoId: 1, dataPagamento: "2026-12-08" }),
+      linha({ pagamentoId: 2, dataPagamento: "2026-12-09", recebimentoId: 11 }),
+    ],
+  });
+  const r = await criarRecibosElegiveis(c.supabase, OWNER, c.deps);
+  assert.deepEqual(c.periodos, [{ dataInicio: "2026-12-09", dataFim: HOJE }]);
+  assert.equal(r.criados.length, 1);
+  assert.equal(recibosDe(c)[0].recebimento, 11);
+});
+
+test("criarRecibosElegiveis (R14): CPF do emissor ausente ou inválido não cria nada e devolve uma pendência", async () => {
+  for (const cpf of [null, "", "123", "11111111111", "52998224726"]) {
+    const c = cenario({ linhas: [linha()], emissor: { cpf_emissor: cpf } });
+    const r = await criarRecibosElegiveis(c.supabase, OWNER, { ...c.deps, emissor: c.tabelas.ReceitaSaudeEmissor[0] });
+    assert.deepEqual(r, {
+      criados: [],
+      pendencias: [{ recebimentoId: null, pacienteId: null, motivo: "CPF do emissor ausente ou inválido" }],
+    });
+    assert.equal(recibosDe(c).length, 0, `cpf_emissor=${JSON.stringify(cpf)}`);
+    assert.deepEqual(c.supabase.operacoes, []);
+  }
+});
+
+test("criarRecibosElegiveis (R14): emissor sem data de ativação não cria nada e diz que não foi ativado", async () => {
+  for (const ativado of [null, "", undefined, "não é data"]) {
+    const c = cenario({ linhas: [linha()], emissor: { ativado_em: ativado } });
+    const r = await criarRecibosElegiveis(c.supabase, OWNER, c.deps);
+    assert.deepEqual(r.criados, []);
+    assert.equal(r.pendencias.length, 1);
+    assert.equal(r.pendencias[0].recebimentoId, null);
+    assert.equal(r.pendencias[0].pacienteId, null);
+    assert.match(r.pendencias[0].motivo, /ativad/i);
+    assert.equal(recibosDe(c).length, 0);
+  }
+});
+
+test("criarRecibosElegiveis (R14): se ligar as linhas falhar, apaga o recibo recém-criado e registra pendência", async () => {
+  const c = cenario({ linhas: [linha()] });
+  const r = await criarRecibosElegiveis(comFalhaNoVinculo(c.supabase), OWNER, c.deps);
+  assert.deepEqual(r.criados, []);
+  assert.equal(r.pendencias.length, 1);
+  assert.equal(r.pendencias[0].recebimentoId, 10);
+  assert.equal(r.pendencias[0].pacienteId, 20);
+  assert.equal(recibosDe(c).length, 0, "o recibo órfão foi apagado");
+  assert.deepEqual(vinculos(c), [[1, null]]);
+});
+
+test("criarRecibosElegiveis (R14): linha que outro processo já ligou entre a listagem e o vínculo também desfaz o recibo", async () => {
+  const c = cenario({ linhas: [linha({ pagamentoId: 1 }), linha({ pagamentoId: 2 })] });
+  // A listagem ainda viu as duas livres, mas a linha 2 acaba de ser ligada a outro recibo.
+  const listagem = c.listarLinhas;
+  c.deps.listarLinhas = async (periodo) => {
+    const livres = await listagem(periodo);
+    c.tabelas.RecebimentoSessao[1].recibo_receita_saude = 999;
+    return livres;
+  };
+  const r = await criarRecibosElegiveis(c.supabase, OWNER, c.deps);
+  assert.deepEqual(r.criados, []);
+  assert.equal(r.pendencias.length, 1);
+  assert.equal(recibosDe(c).length, 0);
+  assert.deepEqual(vinculos(c), [[1, null], [2, 999]], "a linha 1 volta a ficar livre; a 2 continua no outro recibo");
+});
+
+// ------------------------------------------------------------------ enviarRecibo
+
+test("enviarRecibo: ok deixa o recibo processando, tentativa 1, e chama emitir uma vez com o snapshot", async () => {
+  const c = cenario({ recibos: [recibo({ valor: "150.50", descricao: "Atendimento psicologico" })] });
+  const cliente = clienteFalso();
+  const r = await enviarRecibo(c.supabase, cliente, 1);
+
+  assert.equal(r, "enviado");
+  assert.equal(recibosDe(c)[0].status, "processando");
+  assert.equal(recibosDe(c)[0].tentativas_envio, 1);
+  assert.equal(typeof recibosDe(c)[0].updated_at, "string");
+  assert.deepEqual(cliente.chamadas.emitir, [
+    {
+      issuerCode: "psiagente-teste-1",
+      receiptId: 1,
+      payer: CPF_PAGADOR,
+      beneficiary: CPF_PACIENTE,
+      amount: 150.5,
+      date: "2026-12-10",
+      description: "Atendimento psicologico",
+    },
+  ]);
+});
+
+test("enviarRecibo: duas chamadas em paralelo chamam a Rebots uma vez só (reivindicação antes da chamada)", async () => {
+  const c = cenario({ recibos: [recibo()] });
+  const cliente = clienteFalso();
+  const resultados = await Promise.all([enviarRecibo(c.supabase, cliente, 1), enviarRecibo(c.supabase, cliente, 1)]);
+  assert.deepEqual([...resultados].sort(), ["enviado", "pulado"]);
+  assert.equal(cliente.chamadas.emitir.length, 1);
+  assert.equal(recibosDe(c)[0].tentativas_envio, 1);
+});
+
+test("enviarRecibo: temporário devolve o recibo para a fila e adia, sem desfazer o contador", async () => {
+  const c = cenario({ recibos: [recibo()] });
+  const r = await enviarRecibo(c.supabase, clienteFalso({ emitir: () => falha("temporario") }), 1);
+  assert.equal(r, "adiado");
+  assert.equal(recibosDe(c)[0].status, "fila");
+  assert.equal(recibosDe(c)[0].tentativas_envio, 1);
+});
+
+test("enviarRecibo: auth (problema de plataforma) também volta para a fila e adia", async () => {
+  const c = cenario({ recibos: [recibo()] });
+  const r = await enviarRecibo(c.supabase, clienteFalso({ emitir: () => falha("auth", null, "token recusado") }), 1);
+  assert.equal(r, "adiado");
+  assert.equal(recibosDe(c)[0].status, "fila");
+  assert.equal(recibosDe(c)[0].erro_mensagem, null, "problema de plataforma não é erro do recibo");
+});
+
+test("enviarRecibo: se o cliente lançar mesmo assim, trata como temporário (o receipt_id repetido é idempotente)", async () => {
+  const c = cenario({ recibos: [recibo()] });
+  const cliente = clienteFalso({
+    emitir: () => {
+      throw new Error("quebrou");
+    },
+  });
+  assert.equal(await enviarRecibo(c.supabase, cliente, 1), "adiado");
+  assert.equal(recibosDe(c)[0].status, "fila");
+});
+
+for (const tipo of ["validacao", "inexistente", "proibido"]) {
+  test(`enviarRecibo: ${tipo} vira erro definitivo com código e mensagem`, async () => {
+    const c = cenario({ recibos: [recibo()] });
+    const r = await enviarRecibo(c.supabase, clienteFalso({ emitir: () => falha(tipo, "COD_X", "mensagem da Rebots") }), 1);
+    assert.equal(r, "erro");
+    const gravado = recibosDe(c)[0];
+    assert.equal(gravado.status, "erro");
+    assert.equal(gravado.erro_codigo, "COD_X");
+    assert.equal(gravado.erro_mensagem, "mensagem da Rebots");
+    assert.equal(gravado.erro_reenviavel, false);
+  });
+}
+
+test("enviarRecibo: conflito RECEIPT_ERROR_023 (já recebido) deixa o recibo processando", async () => {
+  const c = cenario({ recibos: [recibo()] });
+  const r = await enviarRecibo(c.supabase, clienteFalso({ emitir: () => falha("conflito", "RECEIPT_ERROR_023") }), 1);
+  assert.equal(r, "enviado");
+  assert.equal(recibosDe(c)[0].status, "processando");
+  assert.equal(recibosDe(c)[0].erro_codigo, null);
+});
+
+test("enviarRecibo (R14): outro conflito síncrono é erro definitivo", async () => {
+  const c = cenario({ recibos: [recibo()] });
+  const r = await enviarRecibo(c.supabase, clienteFalso({ emitir: () => falha("conflito", "RECEIPT_ERROR_999", "conflito estranho") }), 1);
+  assert.equal(r, "erro");
+  assert.equal(recibosDe(c)[0].status, "erro");
+  assert.equal(recibosDe(c)[0].erro_codigo, "RECEIPT_ERROR_999");
+  assert.equal(recibosDe(c)[0].erro_reenviavel, false);
+});
+
+test("enviarRecibo: o callback síncrono do sandbox não é sobrescrito quando a chamada devolve falha temporária", async () => {
+  const c = cenario({ recibos: [recibo()] });
+  const cliente = clienteFalso({
+    emitir: () => {
+      // O callback chega durante a chamada e já grava o resultado.
+      recibosDe(c)[0].status = "emitido";
+      return falha("temporario");
+    },
+  });
+  await enviarRecibo(c.supabase, cliente, 1);
+  assert.equal(recibosDe(c)[0].status, "emitido");
+});
+
+test("enviarRecibo: emissor em modo exportação, bloqueado, de outro ambiente ou inativo é pulado sem chamar a Rebots", async () => {
+  const casos = {
+    exportacao: { modo: "exportacao" },
+    "bloqueio 31": { bloqueio_codigo: "31" },
+    "ambiente diferente": { emissor_ambiente: "producao" },
+    "emissor inativo": { emissor_ativo_em: null },
+    "sem issuer_code": { issuer_code: null },
+  };
+  for (const [nome, emissor] of Object.entries(casos)) {
+    const c = cenario({ recibos: [recibo()], emissor });
+    const cliente = clienteFalso();
+    assert.equal(await enviarRecibo(c.supabase, cliente, 1), "pulado", nome);
+    assert.equal(cliente.chamadas.emitir.length, 0, nome);
+    assert.equal(recibosDe(c)[0].status, "fila", nome);
+    assert.equal(recibosDe(c)[0].tentativas_envio, 0, nome);
+  }
+});
+
+test("enviarRecibo: sem emissor, recibo inexistente ou fora de fila é pulado", async () => {
+  const semEmissor = cenario({ recibos: [recibo()] });
+  semEmissor.tabelas.ReceitaSaudeEmissor.length = 0;
+  assert.equal(await enviarRecibo(semEmissor.supabase, clienteFalso(), 1), "pulado");
+
+  const c = cenario({ recibos: [recibo({ id: 1, status: "emitido" }), recibo({ id: 2, status: "processando", recebimento: 11 })] });
+  const cliente = clienteFalso();
+  assert.equal(await enviarRecibo(c.supabase, cliente, 99), "pulado");
+  assert.equal(await enviarRecibo(c.supabase, cliente, 1), "pulado");
+  assert.equal(await enviarRecibo(c.supabase, cliente, 2), "pulado");
+  assert.equal(cliente.chamadas.emitir.length, 0);
+});
+
+test("enviarRecibo (R8): recibo cujo recebimento foi excluído vira erro definitivo e nunca é enviado", async () => {
+  const c = cenario({ recibos: [recibo({ recebimento: null })] });
+  const cliente = clienteFalso();
+  const r = await enviarRecibo(c.supabase, cliente, 1);
+  assert.equal(r, "erro");
+  assert.equal(cliente.chamadas.emitir.length, 0);
+  assert.equal(recibosDe(c)[0].status, "erro");
+  assert.equal(recibosDe(c)[0].erro_mensagem, "O recebimento deste recibo foi excluído.");
+  assert.equal(recibosDe(c)[0].erro_reenviavel, false);
+  assert.equal(typeof recibosDe(c)[0].updated_at, "string");
+});
+
+// ------------------------------------------------------------------ cancelarRecibo
+
+test("cancelarRecibo: de emitido vai para cancelando, conta a tentativa, guarda o motivo e chama cancelar", async () => {
+  const c = cenario({ recibos: [recibo({ status: "emitido" })] });
+  const cliente = clienteFalso();
+  const r = await cancelarRecibo(c.supabase, cliente, 1, "Pagamento lançado por engano");
+
+  assert.deepEqual(r, { ok: true });
+  assert.equal(recibosDe(c)[0].status, "cancelando");
+  assert.equal(recibosDe(c)[0].tentativas_cancelamento, 1);
+  assert.equal(recibosDe(c)[0].motivo_cancelamento, "Pagamento lançado por engano");
+  assert.equal(typeof recibosDe(c)[0].updated_at, "string");
+  assert.deepEqual(cliente.chamadas.cancelar, [
+    { issuerCode: "psiagente-teste-1", receiptId: 1, reason: "Pagamento lançado por engano" },
+  ]);
+});
+
+test("cancelarRecibo: fora de emitido não faz nada", async () => {
+  for (const status of ["fila", "processando", "erro", "cancelando", "cancelado"]) {
+    const c = cenario({ recibos: [recibo({ status })] });
+    const cliente = clienteFalso();
+    const r = await cancelarRecibo(c.supabase, cliente, 1, "motivo");
+    assert.equal(r.ok, false, status);
+    assert.equal(typeof r.mensagem, "string", status);
+    assert.equal(cliente.chamadas.cancelar.length, 0, status);
+    assert.equal(recibosDe(c)[0].status, status, status);
+  }
+  const inexistente = cenario({ recibos: [] });
+  assert.equal((await cancelarRecibo(inexistente.supabase, clienteFalso(), 1, "motivo")).ok, false);
+});
+
+for (const tipo of ["temporario", "auth", "validacao", "conflito"]) {
+  test(`cancelarRecibo: ${tipo} devolve o recibo a emitido com ultimo_erro e ok:false`, async () => {
+    const c = cenario({ recibos: [recibo({ status: "emitido" })] });
+    const r = await cancelarRecibo(c.supabase, clienteFalso({ cancelar: () => falha(tipo, "COD_C", "não deu") }), 1, "motivo");
+    assert.deepEqual(r, { ok: false, mensagem: "não deu" });
+    assert.equal(recibosDe(c)[0].status, "emitido");
+    assert.equal(recibosDe(c)[0].ultimo_erro, "não deu");
+    assert.equal(recibosDe(c)[0].tentativas_cancelamento, 1);
+    assert.equal(recibosDe(c)[0].motivo_cancelamento, null, "não ficou cancelado: o motivo não permanece");
+  });
+}
+
+test("cancelarRecibo: duas chamadas em paralelo chamam a Rebots uma vez só", async () => {
+  const c = cenario({ recibos: [recibo({ status: "emitido" })] });
+  const cliente = clienteFalso();
+  const [a, b] = await Promise.all([
+    cancelarRecibo(c.supabase, cliente, 1, "motivo"),
+    cancelarRecibo(c.supabase, cliente, 1, "motivo"),
+  ]);
+  assert.deepEqual([a.ok, b.ok].sort(), [false, true]);
+  assert.equal(cliente.chamadas.cancelar.length, 1);
+  assert.equal(recibosDe(c)[0].tentativas_cancelamento, 1);
+});
+
+test("cancelarRecibo: o callback síncrono do sandbox não é sobrescrito quando a chamada devolve falha", async () => {
+  const c = cenario({ recibos: [recibo({ status: "emitido" })] });
+  const cliente = clienteFalso({
+    cancelar: () => {
+      recibosDe(c)[0].status = "cancelado";
+      return falha("temporario");
+    },
+  });
+  await cancelarRecibo(c.supabase, cliente, 1, "motivo");
+  assert.equal(recibosDe(c)[0].status, "cancelado");
+});
+
+test("cancelarRecibo: emissor de outro ambiente ou sem issuer_code não chama a Rebots", async () => {
+  for (const emissor of [{ emissor_ambiente: "producao" }, { issuer_code: null }]) {
+    const c = cenario({ recibos: [recibo({ status: "emitido" })], emissor });
+    const cliente = clienteFalso();
+    const r = await cancelarRecibo(c.supabase, cliente, 1, "motivo");
+    assert.equal(r.ok, false);
+    assert.equal(cliente.chamadas.cancelar.length, 0);
+    assert.equal(recibosDe(c)[0].status, "emitido");
+  }
+});
+
+// ------------------------------------------------------------------ reenviarCorrigido
+
+test("reenviarCorrigido: erro reenviável volta para fila com o mesmo id e os erros zerados", async () => {
+  const c = cenario({
+    recibos: [recibo({ id: 7, status: "erro", erro_reenviavel: true, erro_codigo: "31", erro_mensagem: "procuração", tentativas_envio: 1 })],
+  });
+  assert.equal(await reenviarCorrigido(c.supabase, 7), true);
+  const r = recibosDe(c)[0];
+  assert.equal(r.id, 7);
+  assert.equal(r.status, "fila");
+  assert.equal(r.erro_codigo, null);
+  assert.equal(r.erro_mensagem, null);
+  assert.equal(r.erro_reenviavel, false);
+  assert.equal(r.tentativas_envio, 1, "o contador de tentativas continua");
+  assert.equal(typeof r.updated_at, "string");
+});
+
+test("reenviarCorrigido: só com erro reenviável", async () => {
+  const casos = [
+    recibo({ id: 1, status: "erro", erro_reenviavel: false, erro_codigo: "50" }),
+    recibo({ id: 2, status: "emitido", recebimento: 11 }),
+    recibo({ id: 3, status: "fila", recebimento: 12 }),
+    recibo({ id: 4, status: "cancelado", recebimento: 13 }),
+  ];
+  const c = cenario({ recibos: casos });
+  const antes = structuredClone(recibosDe(c));
+  for (const id of [1, 2, 3, 4, 99]) assert.equal(await reenviarCorrigido(c.supabase, id), false, `id ${id}`);
+  assert.deepEqual(recibosDe(c), antes);
+});
+
+// ------------------------------------------------------------------ emitirDeNovo (R13)
+
+// Recibo antigo (id 1) cobrindo as linhas 1 e 2; a linha 3 é de outro recebimento e outro recibo (id 2).
+function cenarioDeNovo({ antigo = {}, linhas, emissor = {}, ambiente = "producao" } = {}) {
+  return cenario({
+    ambiente,
+    emissor,
+    recibos: [
+      recibo({ id: 1, status: "cancelado", ...antigo }),
+      recibo({ id: 2, status: "emitido", recebimento: 11, paciente: 21 }),
+    ],
+    linhas: linhas ?? [
+      linha({ pagamentoId: 1, reciboId: 1, dataAtendimento: "2026-12-05", valor: 100 }),
+      linha({ pagamentoId: 2, reciboId: 1, dataAtendimento: "2026-12-12", valor: 50.5, jaGerado: "2026-12-14T10:00:00Z" }),
+      linha({ pagamentoId: 3, reciboId: 2, recebimentoId: 11, pacienteId: 21 }),
+    ],
+  });
+}
+
+test("emitirDeNovo: de cancelado cria outro recibo em fila, com o ambiente do contexto, e reaponta só as linhas do antigo", async () => {
+  const c = cenarioDeNovo();
+  const r = await emitirDeNovo(c.supabase, 1, c.deps);
+
+  assert.equal(typeof r.novoId, "number");
+  assert.notEqual(r.novoId, 1);
+  const novo = recibosDe(c).find((x) => x.id === r.novoId);
+  assert.equal(novo.status, "fila");
+  assert.equal(novo.ambiente, "producao");
+  assert.equal(novo.owner, OWNER);
+  assert.equal(novo.recebimento, 10);
+  assert.equal(novo.paciente, 20);
+  assert.equal(novo.valor, 150.5);
+  assert.equal(novo.descricao, "Atendimentos psicologicos realizados em: 05/12/2026, 12/12/2026");
+  assert.deepEqual(vinculos(c), [[1, r.novoId], [2, r.novoId], [3, 2]]);
+  assert.equal(recibosDe(c).find((x) => x.id === 1).status, "cancelado", "o antigo fica como histórico");
+  assert.deepEqual(c.periodos, [{ dataInicio: "2026-12-10", dataFim: "2026-12-10" }]);
+});
+
+test("emitirDeNovo: de erro definitivo usa os CPFs ATUAIS do cadastro, não o snapshot errado", async () => {
+  const c = cenarioDeNovo({
+    antigo: { status: "erro", erro_reenviavel: false, erro_codigo: "50", cpf_pagador: "11111111111" },
+  });
+  const r = await emitirDeNovo(c.supabase, 1, c.deps);
+  assert.equal(typeof r.novoId, "number");
+  assert.equal(recibosDe(c).find((x) => x.id === r.novoId).cpf_pagador, CPF_PAGADOR);
+});
+
+test("emitirDeNovo: se o CPF continua errado no cadastro, não cria nada e explica", async () => {
+  const c = cenarioDeNovo({
+    antigo: { status: "erro", erro_reenviavel: false, erro_codigo: "50" },
+    linhas: [
+      linha({ pagamentoId: 1, reciboId: 1, cpfPagador: "11111111111" }),
+      linha({ pagamentoId: 2, reciboId: 1, cpfPagador: "11111111111", dataAtendimento: "2026-12-12" }),
+    ],
+  });
+  const r = await emitirDeNovo(c.supabase, 1, c.deps);
+  assert.equal(r.novoId, null);
+  assert.match(r.motivo, /CPF do pagador/);
+  assert.equal(recibosDe(c).length, 2);
+  assert.deepEqual(vinculos(c), [[1, 1], [2, 1]]);
+});
+
+test("emitirDeNovo: só de erro definitivo ou cancelado; emitido, fila, processando, cancelando e erro reenviável dão null", async () => {
+  const casos = [
+    { status: "emitido" },
+    { status: "fila" },
+    { status: "processando" },
+    { status: "cancelando" },
+    { status: "erro", erro_reenviavel: true },
+  ];
+  for (const antigo of casos) {
+    const c = cenarioDeNovo({ antigo });
+    const antes = structuredClone(recibosDe(c));
+    const r = await emitirDeNovo(c.supabase, 1, c.deps);
+    assert.equal(r.novoId, null, JSON.stringify(antigo));
+    assert.equal(typeof r.motivo, "string", JSON.stringify(antigo));
+    assert.deepEqual(recibosDe(c), antes, JSON.stringify(antigo));
+  }
+  const c = cenarioDeNovo();
+  assert.equal((await emitirDeNovo(c.supabase, 99, c.deps)).novoId, null);
+});
+
+test("emitirDeNovo: clique duplo cria um recibo só (o índice único segura o segundo)", async () => {
+  const c = cenarioDeNovo();
+  const [a, b] = await Promise.all([emitirDeNovo(c.supabase, 1, c.deps), emitirDeNovo(c.supabase, 1, c.deps)]);
+  const ids = [a.novoId, b.novoId];
+  assert.equal(ids.filter((id) => id !== null).length, 1);
+  assert.equal(recibosDe(c).length, 3);
+  const novoId = ids.find((id) => id !== null);
+  assert.deepEqual(vinculos(c), [[1, novoId], [2, novoId], [3, 2]]);
+});
+
+test("emitirDeNovo: depois de refeito, pedir de novo para o antigo não cria outro (as linhas já são do novo)", async () => {
+  const c = cenarioDeNovo();
+  const primeiro = await emitirDeNovo(c.supabase, 1, c.deps);
+  const segundo = await emitirDeNovo(c.supabase, 1, c.deps);
+  assert.equal(typeof primeiro.novoId, "number");
+  assert.equal(segundo.novoId, null);
+  assert.equal(recibosDe(c).length, 3);
+});
+
+test("emitirDeNovo: recebimento excluído, sem linhas ou emissor de outro dono dão null com motivo", async () => {
+  const semRecebimento = cenarioDeNovo({ antigo: { recebimento: null } });
+  const r1 = await emitirDeNovo(semRecebimento.supabase, 1, semRecebimento.deps);
+  assert.equal(r1.novoId, null);
+  assert.match(r1.motivo, /excluíd/);
+
+  const semLinhas = cenarioDeNovo({ linhas: [linha({ pagamentoId: 3, reciboId: 2, recebimentoId: 11, pacienteId: 21 })] });
+  const r2 = await emitirDeNovo(semLinhas.supabase, 1, semLinhas.deps);
+  assert.equal(r2.novoId, null);
+  assert.equal(typeof r2.motivo, "string");
+
+  const outroDono = cenarioDeNovo();
+  const r3 = await emitirDeNovo(outroDono.supabase, 1, { ...outroDono.deps, emissor: emissorBase({ owner: OUTRO_OWNER }) });
+  assert.equal(r3.novoId, null);
+  assert.equal(recibosDe(outroDono).length, 2);
+});
+
+test("emitirDeNovo: CPF do emissor ausente ou inválido não cria nada", async () => {
+  const c = cenarioDeNovo();
+  const r = await emitirDeNovo(c.supabase, 1, { ...c.deps, emissor: emissorBase({ cpf_emissor: "" }) });
+  assert.equal(r.novoId, null);
+  assert.match(r.motivo, /emissor/);
+  assert.equal(recibosDe(c).length, 2);
+});
+
+test("emitirDeNovo: se reapontar as linhas falhar, apaga o recibo novo e devolve as linhas ao antigo", async () => {
+  const c = cenarioDeNovo();
+  const r = await emitirDeNovo(comFalhaNoVinculo(c.supabase), 1, c.deps);
+  assert.equal(r.novoId, null);
+  assert.equal(typeof r.motivo, "string");
+  assert.equal(recibosDe(c).length, 2);
+  assert.deepEqual(vinculos(c), [[1, 1], [2, 1], [3, 2]]);
+});
