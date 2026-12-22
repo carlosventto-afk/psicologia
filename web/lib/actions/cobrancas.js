@@ -31,6 +31,7 @@ import {
 } from "@/lib/cobranca";
 import { emitirEEntregarCobranca } from "@/lib/nfse-emitir-entregar";
 import { resolverEmissaoPor } from "@/lib/nota-fiscal";
+import { dispararAposRecebimento } from "@/lib/receita-saude/gatilho";
 
 const TIPOS = ["nenhum", "recibo", "nota_fiscal"];
 
@@ -329,6 +330,16 @@ export async function receberCobranca(cobrancaId, prevState, formData) {
   if (error) return { error: mensagemErroCobranca(error) };
 
   after(() => emitirNotaAposRecebimento(supabase, cobrancaId, cob));
+
+  // Receita Saúde automático: o dono é o usuário da sessão. Falha ao ler a sessão só vira log e
+  // nunca muda o resultado do recebimento.
+  try {
+    const { data: sessao } = await supabase.auth.getUser();
+    const owner = sessao?.user?.id;
+    if (owner) after(() => dispararAposRecebimento(owner));
+  } catch (erro) {
+    console.error(`[receita-saude] gatilho não agendado: ${erro?.message ?? erro}`);
+  }
 
   revalidarTudo(cob ? Number(cob.paciente) : null);
   revalidatePath(`/cobrancas/${cobrancaId}`);
