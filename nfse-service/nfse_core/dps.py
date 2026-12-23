@@ -25,9 +25,13 @@ NFSE_NS = "http://www.sped.fazenda.gov.br/nfse"
 # a produção restrita estabilizar o validador do leiaute novo
 DPS_VERSAO = "1.00"
 DPS_VERSAO_V101 = "1.01"
-# NT 009: produção aceita só o leiaute 1.00 até 2026-11-30 e só o 1.01 a partir
-# desta data. A produção restrita (tp_amb=2) já exige o 1.01.
-DPS_V101_CUTOVER = date(2026, 12, 1)
+# Produção: o endpoint em uso (BASE_URLS em client.py) segue o esquema da NT 004 e
+# recusa finNFSe (E1235, nota 13 em 2026-12-08). O leiaute da NT 009 entra em
+# ENDPOINTS NOVOS, que rodam em paralelo aos atuais sem data de desligamento
+# (aviso gov.br/nfse de 2026-12-04; adequação recomendada até 2027-01-01).
+# Só definir uma data aqui junto com a troca do endpoint de produção.
+# A produção restrita (tp_amb=2) já exige o 1.01.
+DPS_V101_CUTOVER: date | None = None
 _TZ_BR_FALLBACK = timezone(timedelta(hours=-3))  # Brasil sem horário de verão
 
 
@@ -43,6 +47,8 @@ def resolve_layout(tp_amb: int, hoje: date | None = None) -> str:
     """"1.01" na homologação ou a partir do corte; "1.00" na produção antes dele."""
     if tp_amb == 2:
         return DPS_VERSAO_V101
+    if DPS_V101_CUTOVER is None:
+        return DPS_VERSAO
     return DPS_VERSAO_V101 if (hoje or _hoje_brasil()) >= DPS_V101_CUTOVER else DPS_VERSAO
 
 
