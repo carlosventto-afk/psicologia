@@ -18,16 +18,17 @@ async function gravarNotaPendencia(supabase, cobrancaId, resultado) {
 }
 
 // Usado pelo gatilho automático (after) e pelo botão manual: ambos gravam a pendência.
-export async function emitirEEntregarCobranca(supabase, cobrancaId) {
-  const r = await emitirEEntregar(supabase, cobrancaId);
+// `competencia` (YYYY-MM-DD) só vem do botão manual; o gatilho automático não informa.
+export async function emitirEEntregarCobranca(supabase, cobrancaId, { competencia } = {}) {
+  const r = await emitirEEntregar(supabase, cobrancaId, { competencia });
   await gravarNotaPendencia(supabase, cobrancaId, r);
   return r;
 }
 
-async function emitirEEntregar(supabase, cobrancaId) {
+async function emitirEEntregar(supabase, cobrancaId, { competencia } = {}) {
   let resultado;
   try {
-    resultado = await emitirNotasDaCobranca(supabase, cobrancaId);
+    resultado = await emitirNotasDaCobranca(supabase, cobrancaId, { competencia });
   } catch (e) {
     console.error(`NFS-e: falha ao emitir (cobranca ${cobrancaId}): ${e?.message ?? e}`);
     return { notas: [], pendencia: "Não foi possível emitir a nota agora." };

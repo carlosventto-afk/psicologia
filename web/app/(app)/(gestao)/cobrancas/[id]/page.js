@@ -18,6 +18,7 @@ import EmitirNotaCobrancaBotao from "@/components/EmitirNotaCobrancaBotao";
 import TextoCobrancaCopiar from "@/components/TextoCobrancaCopiar";
 import { hojeSaoPaulo, textoDeCobranca } from "@/lib/cobranca";
 import { rotuloBotaoNota } from "@/lib/nota-fiscal";
+import { competenciaPadraoDaCobranca } from "@/lib/data/competencia-nota-cobranca";
 import AlterarDocumentoSelect from "@/components/AlterarDocumentoSelect";
 import EditarRecebimentoForm from "@/components/EditarRecebimentoForm";
 import SituacaoCobrancaBadge, { ROTULOS_DOCUMENTO, dataBR } from "@/components/SituacaoCobrancaBadge";
@@ -38,6 +39,7 @@ export default async function PaginaCobranca({ params }) {
     tipoDocumento: cobranca.tipo_documento,
     notas: cobranca.notas,
   });
+  const competenciaPadrao = rotuloNota ? ((await competenciaPadraoDaCobranca(cobrancaId)) ?? "") : "";
   // Contas sao necessarias no form (aberta) e para exibir o nome (recebida).
   let contas = [];
   if (aberta) {
@@ -211,7 +213,15 @@ export default async function PaginaCobranca({ params }) {
               )}
             </p>
           )}
-          {rotuloNota && <EmitirNotaCobrancaBotao cobrancaId={cobranca.id} rotulo={rotuloNota} />}
+          {rotuloNota && (
+            <EmitirNotaCobrancaBotao
+              key={`${cobranca.id}-${rotuloNota}-${competenciaPadrao}`}
+              cobrancaId={cobranca.id}
+              rotulo={rotuloNota}
+              competenciaPadrao={competenciaPadrao}
+              hoje={hojeSaoPaulo()}
+            />
+          )}
         </div>
       )}
 

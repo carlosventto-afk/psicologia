@@ -17,6 +17,8 @@ import {
   escolherTomador,
   validarPreCondicoes,
   validarCompetencias,
+  validarCompetenciaInformada,
+  aplicarCompetenciaInformada,
   origemDaCompetencia,
   responsavelParaTomador,
   planejarNotas,
@@ -180,8 +182,12 @@ async function emitirUmaNota({ supabase, owner, cobrancaId, plano, fiscal, usuar
   }
 }
 
-export async function emitirNotasDaCobranca(supabase, cobrancaId, { owner } = {}) {
+export async function emitirNotasDaCobranca(supabase, cobrancaId, { owner, competencia } = {}) {
   try {
+    // Competência escolhida pelo usuário (emissão manual); vazia = regra automática.
+    const informada = validarCompetenciaInformada(competencia, hojeSaoPaulo());
+    if (!informada.ok) return { notas: [], pendencia: informada.motivo };
+
     const { data: cobranca, error: erroCobranca } = await supabase
       .from("Cobranca")
       .select("id, owner, situacao, tipo_documento, emissao_por, recebimento, paciente, responsavel_financeiro")
@@ -251,7 +257,10 @@ export async function emitirNotasDaCobranca(supabase, cobrancaId, { owner } = {}
       return { notas: [], pendencia: erro.message };
     }
 
-    const pendentesDeEmissao = itensSemNotaAtiva({ emissaoPor, plano, ativas });
+    const pendentesDeEmissao = aplicarCompetenciaInformada(
+      itensSemNotaAtiva({ emissaoPor, plano, ativas }),
+      informada.data,
+    );
     if (pendentesDeEmissao.length === 0) return { notas: ativas.map(resumo) };
 
     // Configuração ausente nunca pode queimar números de DPS.
