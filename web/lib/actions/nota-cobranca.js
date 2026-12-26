@@ -3,16 +3,22 @@
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { emitirEEntregarCobranca } from "@/lib/nfse-emitir-entregar";
+import { hojeSaoPaulo } from "@/lib/cobranca";
+import { validarCompetenciaInformada } from "@/lib/nota-fiscal";
 
 // Botão "Emitir nota" / "Tentar de novo" da cobrança. Nunca lança: falha esperada
 // volta como { error } (o Next redige o texto de erros lançados em produção).
-export async function emitirNotaDaCobranca(cobrancaId) {
+export async function emitirNotaDaCobranca(cobrancaId, competencia) {
   try {
     const id = Number(cobrancaId);
     if (!Number.isInteger(id) || id <= 0) return { error: "Cobrança inválida." };
 
+    // Competência opcional (vazia = regra automática); nunca confia no cliente.
+    const informada = validarCompetenciaInformada(competencia, hojeSaoPaulo());
+    if (!informada.ok) return { error: informada.motivo };
+
     const supabase = await createClient();
-    const { notas, pendencia } = await emitirEEntregarCobranca(supabase, id);
+    const { notas, pendencia } = await emitirEEntregarCobranca(supabase, id, { competencia: informada.data ?? undefined });
 
     revalidatePath(`/cobrancas/${id}`);
     revalidatePath("/notas-fiscais");

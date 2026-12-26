@@ -434,6 +434,36 @@ export function validarCompetencias({ planos, hoje, origem = "atendimentos" }) {
   return { ok: false, motivo: origem === "pagamento" ? MOTIVO_COMPETENCIA_FUTURA_PAGAMENTO : MOTIVO_COMPETENCIA_FUTURA };
 }
 
+export const MOTIVO_COMPETENCIA_INFORMADA_FUTURA =
+  "A competência informada é uma data futura; escolha uma data de hoje ou anterior.";
+export const MOTIVO_COMPETENCIA_INFORMADA_INVALIDA = "A competência informada não é uma data válida.";
+
+// Competência digitada pelo usuário na emissão manual. Vazio = regra automática ({ ok: true, data: null }).
+export function validarCompetenciaInformada(valor, hoje) {
+  if (valor == null || String(valor).trim() === "") return { ok: true, data: null };
+  const texto = String(valor).trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(texto);
+  if (!m) return { ok: false, motivo: MOTIVO_COMPETENCIA_INFORMADA_INVALIDA };
+  const [a, mes, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const real = new Date(Date.UTC(a, mes - 1, d));
+  if (real.getUTCFullYear() !== a || real.getUTCMonth() !== mes - 1 || real.getUTCDate() !== d) {
+    return { ok: false, motivo: MOTIVO_COMPETENCIA_INFORMADA_INVALIDA };
+  }
+  if (texto > hoje) return { ok: false, motivo: MOTIVO_COMPETENCIA_INFORMADA_FUTURA };
+  return { ok: true, data: texto };
+}
+
+// Datas de competência distintas do plano (para decidir o valor padrão do campo da tela).
+export function competenciasDistintasDoPlano(plano) {
+  return [...new Set((plano ?? []).map((p) => p.competencia))];
+}
+
+// Aplica a competência informada a todos os itens a emitir. Sem data, devolve o plano intacto.
+export function aplicarCompetenciaInformada(plano, data) {
+  if (!data) return plano;
+  return plano.map((item) => ({ ...item, competencia: data }));
+}
+
 // ResponsavelFinanceiro "próprio" (aponta para o próprio paciente) não tem
 // cpf_cnpj: o paciente é o tomador (mesma regra de carne-leao.js).
 export function responsavelParaTomador({ responsavel, pacienteId, pacienteVinculado }) {

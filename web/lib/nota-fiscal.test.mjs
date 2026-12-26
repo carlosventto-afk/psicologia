@@ -912,3 +912,52 @@ test("montarPayloadEmissao: nota no nome do responsável leva o paciente na desc
     "Atendimento(s) psicológico(s) em 03/03/2026 e 10/03/2026.\n\nServiço prestado por:\nAna Souza\nCRP: 06/12345",
   );
 });
+
+import {
+  validarCompetenciaInformada,
+  aplicarCompetenciaInformada,
+  competenciasDistintasDoPlano,
+  planejarNotas as planejarParaCompetencia,
+} from "./nota-fiscal.js";
+
+test("validarCompetenciaInformada: vazio usa a regra automática", () => {
+  for (const v of [undefined, null, "", "  "]) {
+    assert.deepEqual(validarCompetenciaInformada(v, "2026-12-10"), { ok: true, data: null });
+  }
+});
+
+test("validarCompetenciaInformada: data válida, hoje e anterior", () => {
+  assert.deepEqual(validarCompetenciaInformada("2026-12-01", "2026-12-10"), { ok: true, data: "2026-12-01" });
+  assert.deepEqual(validarCompetenciaInformada("2026-12-10", "2026-12-10"), { ok: true, data: "2026-12-10" });
+});
+
+test("validarCompetenciaInformada: formato ruim, data impossível e futura", () => {
+  assert.equal(validarCompetenciaInformada("10/12/2026", "2026-12-10").ok, false);
+  assert.equal(validarCompetenciaInformada("2026-12-1", "2026-12-10").ok, false);
+  assert.equal(validarCompetenciaInformada("2026-02-31", "2026-12-10").ok, false);
+  const futura = validarCompetenciaInformada("2026-12-11", "2026-12-10");
+  assert.equal(futura.ok, false);
+  assert.match(futura.motivo, /futura/);
+});
+
+const rateiosComp = [
+  { id: 1, valor_aplicado: 100, data: "2026-11-03", paciente: null },
+  { id: 2, valor_aplicado: 100, data: "2026-11-10", paciente: null },
+];
+
+test("aplicarCompetenciaInformada: vale para todos os itens nos dois modos", () => {
+  for (const emissaoPor of ["cobranca", "sessao"]) {
+    const plano = planejarParaCompetencia({ emissaoPor, rateios: rateiosComp });
+    const novo = aplicarCompetenciaInformada(plano, "2026-12-05");
+    assert.equal(novo.length, plano.length);
+    assert.ok(novo.every((p) => p.competencia === "2026-12-05"));
+  }
+});
+
+test("aplicarCompetenciaInformada: sem data o plano fica intacto", () => {
+  const plano = planejarParaCompetencia({ emissaoPor: "sessao", rateios: rateiosComp });
+  assert.equal(aplicarCompetenciaInformada(plano, null), plano);
+  assert.deepEqual(competenciasDistintasDoPlano(plano), ["2026-11-03", "2026-11-10"]);
+  const unico = planejarParaCompetencia({ emissaoPor: "cobranca", rateios: rateiosComp });
+  assert.deepEqual(competenciasDistintasDoPlano(unico), ["2026-11-10"]);
+});
