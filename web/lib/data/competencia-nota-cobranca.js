@@ -1,3 +1,4 @@
+import { hojeSaoPaulo } from "@/lib/cobranca";
 import { createClient } from "@/lib/supabase/server";
 import { planejarNotas, origemDaCompetencia, competenciasDistintasDoPlano } from "@/lib/nota-fiscal";
 
@@ -47,7 +48,8 @@ export async function competenciaPadraoDaCobranca(cobrancaId) {
       dataPagamento: rateios[0]?.dataPagamento,
     });
     const distintas = competenciasDistintasDoPlano(plano);
-    return distintas.length === 1 ? distintas[0] : null;
+    // Padrão futuro passaria do `max` do campo: deixa vazio.
+    return distintas.length === 1 && distintas[0] <= hojeSaoPaulo() ? distintas[0] : null;
   } catch {
     return null;
   }

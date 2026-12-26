@@ -215,6 +215,7 @@ export default async function PaginaCobranca({ params }) {
           )}
           {rotuloNota && (
             <EmitirNotaCobrancaBotao
+              key={`${cobranca.id}-${rotuloNota}-${competenciaPadrao}`}
               cobrancaId={cobranca.id}
               rotulo={rotuloNota}
               competenciaPadrao={competenciaPadrao}

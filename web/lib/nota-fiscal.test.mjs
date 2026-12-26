@@ -961,3 +961,17 @@ test("aplicarCompetenciaInformada: sem data o plano fica intacto", () => {
   const unico = planejarParaCompetencia({ emissaoPor: "cobranca", rateios: rateiosComp });
   assert.deepEqual(competenciasDistintasDoPlano(unico), ["2026-11-10"]);
 });
+
+import { competenciaParaEnviar } from "./nota-fiscal.js";
+
+test("competenciaParaEnviar: só data mudada pelo usuário vira ajuste", () => {
+  assert.equal(competenciaParaEnviar("2026-11-10", "2026-11-10"), "");
+  assert.equal(competenciaParaEnviar("", "2026-11-10"), "");
+  assert.equal(competenciaParaEnviar("2026-11-20", "2026-11-10"), "2026-11-20");
+  assert.equal(competenciaParaEnviar("2026-11-20", ""), "2026-11-20");
+});
+
+test("validarCompetenciaInformada: rejeita data anterior a 2000", () => {
+  assert.equal(validarCompetenciaInformada("1999-12-31", "2026-12-10").ok, false);
+  assert.equal(validarCompetenciaInformada("2000-01-01", "2026-12-10").ok, true);
+});

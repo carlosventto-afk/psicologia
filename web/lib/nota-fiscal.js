@@ -449,8 +449,17 @@ export function validarCompetenciaInformada(valor, hoje) {
   if (real.getUTCFullYear() !== a || real.getUTCMonth() !== mes - 1 || real.getUTCDate() !== d) {
     return { ok: false, motivo: MOTIVO_COMPETENCIA_INFORMADA_INVALIDA };
   }
+  if (texto < "2000-01-01") return { ok: false, motivo: MOTIVO_COMPETENCIA_INFORMADA_INVALIDA };
   if (texto > hoje) return { ok: false, motivo: MOTIVO_COMPETENCIA_INFORMADA_FUTURA };
   return { ok: true, data: texto };
+}
+
+// O que o botão envia como competência: só uma data que o usuário mudou em relação ao padrão vira
+// ajuste; vazio ou igual ao padrão = "" (regra automática).
+export function competenciaParaEnviar(valor, padrao) {
+  const v = String(valor ?? "").trim();
+  if (v === "" || v === String(padrao ?? "").trim()) return "";
+  return v;
 }
 
 // Datas de competência distintas do plano (para decidir o valor padrão do campo da tela).

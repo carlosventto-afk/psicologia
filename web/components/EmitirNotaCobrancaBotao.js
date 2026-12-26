@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { emitirNotaDaCobranca } from "@/lib/actions/nota-cobranca";
+import { competenciaParaEnviar } from "@/lib/nota-fiscal";
 
 // `rotulo`: "Emitir nota" ou "Tentar de novo" (decidido no servidor por rotuloBotaoNota).
 // `competenciaPadrao`: competência que a regra automática usaria (vazia quando cada sessão tem a sua);
@@ -14,7 +15,7 @@ export default function EmitirNotaCobrancaBotao({ cobrancaId, rotulo, competenci
   function emitir() {
     setErro(null);
     startTransition(async () => {
-      const r = await emitirNotaDaCobranca(cobrancaId, competencia);
+      const r = await emitirNotaDaCobranca(cobrancaId, competenciaParaEnviar(competencia, competenciaPadrao));
       if (r?.error) setErro(r.error);
     });
   }
@@ -33,6 +34,7 @@ export default function EmitirNotaCobrancaBotao({ cobrancaId, rotulo, competenci
             max={hoje}
             onChange={(e) => setCompetencia(e.target.value)}
             disabled={pending}
+            aria-describedby={`competencia-nota-dica${erro ? " competencia-nota-erro" : ""}`}
             className="field"
           />
         </div>
@@ -40,8 +42,17 @@ export default function EmitirNotaCobrancaBotao({ cobrancaId, rotulo, competenci
           {pending ? "Emitindo..." : rotulo}
         </button>
       </div>
-      {!competencia && <p className="mt-1 text-sm text-muted">Cada sessão usa a data dela.</p>}
-      {erro && <p className="mt-1 text-sm text-red-600">{erro}</p>}
+      {!competencia && (
+        <p id="competencia-nota-dica" className="mt-1 text-sm text-muted">
+          {competenciaPadrao ? "Em branco: usa a regra automática" : "Cada sessão usa a data dela"}
+        </p>
+      )}
+      {competencia && <span id="competencia-nota-dica" className="sr-only">Competência informada</span>}
+      {erro && (
+        <p id="competencia-nota-erro" role="alert" className="mt-1 text-sm text-red-600">
+          {erro}
+        </p>
+      )}
     </div>
   );
 }
