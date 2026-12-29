@@ -3,18 +3,30 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
+import { VERSAO_TEXTO } from "@/lib/privacidade-conteudo";
 
 const MENSAGENS_ERRO = {
   PACIENTE_NAO_ENCONTRADO: "Paciente não encontrado.",
   TOKEN_INVALIDO: "Este link não é mais válido, peça um novo ao seu profissional.",
   PROPOSTA_NAO_ENCONTRADA: "Proposta não encontrada.",
   JA_DECIDIDA: "Esta proposta já foi decidida.",
+  CIENCIA_OBRIGATORIA: "Marque que leu a Política de Privacidade (e informe o nome do responsável, se for o caso).",
   PRAZO_EXPIRADO: "O prazo de 60 dias para aceitar esta proposta já passou.",
 };
 
 function mensagemAmigavel(error) {
   const codigo = Object.keys(MENSAGENS_ERRO).find((c) => error?.message?.includes(c));
   return codigo ? MENSAGENS_ERRO[codigo] : "Não foi possível concluir a ação.";
+}
+
+function montarCiencia(formData) {
+  const declarante = formData.get("declarante") === "responsavel" ? "responsavel" : "proprio";
+  return {
+    ciente: formData.get("ciente") === "on",
+    versao: VERSAO_TEXTO,
+    declarante,
+    nome: declarante === "responsavel" ? String(formData.get("nome_declarante") ?? "").trim() : null,
+  };
 }
 
 export async function gerarLinkCompletarCadastro(pacienteId, prevState, formData) {
@@ -51,6 +63,7 @@ export async function enviarPropostaCompletarCadastro(token, prevState, formData
     p_rg_data_expedicao: formData.get("rg_data_expedicao") || null,
     p_rg_orgao_emissor: formData.get("rg_orgao_emissor") || null,
     p_anamnese: anamnese,
+    p_ciencia: montarCiencia(formData),
   });
 
   if (error) return { error: mensagemAmigavel(error) };

@@ -1077,3 +1077,11 @@ Página pública `/comparativo` (Carnê-Leão x Simples Nacional, Anexo III) com
 - Páginas `/privacidade` e `/termos-operador` (minuta em revisão jurídica; lista de suboperadores em `lib/privacidade-conteudo.js`, precisa de conferência do dono). Dependem de deploy.
 - Decisões: criptografia por coluna adiada (a chave teria que ficar no banco; ganho só contra vazamento de backup); acesso do admin ao conteúdo clínico mantido durante o piloto, e a política declara isso.
 - Próximas entregas: 2 consentimento do paciente pelo link de completar cadastro; 3 exportação do prontuário, arquivamento e guarda.
+
+## 2026-12-29 — LGPD entrega 2: ciência da privacidade
+
+- Migration `20261229000001_ciencia_privacidade.sql` (aplicada em produção): tabela append-only `CienciaPrivacidade` (RLS: só o dono lê; escrita só por RPC), `enviar_proposta_completar_cadastro` agora exige ciência (nova assinatura com `p_ciencia jsonb`) e `registrar_ciencia_manual`.
+- Link "completar cadastro": bloco Privacidade com checkbox obrigatório e declarante (próprio ou responsável legal + nome). Ficha do paciente: selo (pendente / ciente / ciente de versão anterior) e botão "Registrar ciência (colhida em sessão)".
+- Só registra: nada bloqueia por falta de ciência. Versão do texto vem do servidor (`VERSAO_TEXTO`).
+- Atenção ao implantar: até o deploy do app, o envio do link antigo falha (assinatura da RPC mudou).
+- Verificação: ensaio da migration (rollback) OK, 382 testes, smoke 14/14 em preview, sem resíduo.
