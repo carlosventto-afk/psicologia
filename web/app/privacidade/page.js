@@ -35,8 +35,9 @@ export default function Pagina() {
           </ul>
           <h2 className="font-display font-bold text-navy">Base legal</h2>
           <p className="text-navy">
-            Execução do contrato com o profissional e tutela da saúde pelo profissional que atende o paciente. O
-            acesso a cada prontuário é restrito ao profissional que o criou.
+            Execução do contrato com o profissional e tutela da saúde pelo profissional que atende o paciente. Cada
+            prontuário é visível ao profissional que o criou; o administrador da plataforma pode acessá-lo apenas quando
+            necessário para suporte ou obrigação legal.
           </p>
           <h2 className="font-display font-bold text-navy">Suboperadores</h2>
           <div className="overflow-x-auto">
