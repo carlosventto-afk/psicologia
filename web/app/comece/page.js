@@ -195,6 +195,9 @@ export default function PaginaComece() {
           <Link href={LOGIN_URL} className="text-sm font-semibold text-[var(--petroleo)]">
             Já tem conta? Entrar
           </Link>
+          <Link href="/privacidade" className="block mt-3 text-sm text-[var(--petroleo)]">
+            Privacidade
+          </Link>
         </footer>
       </div>
 

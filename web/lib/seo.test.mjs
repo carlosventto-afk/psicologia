@@ -135,11 +135,17 @@ const artigos = [
   { slug: "sem-categoria", titulo: "Sem", publicado_em: "2026-09-01T10:00:00Z", categorias: [] },
 ];
 
-test("sitemap do site: home, comparativo e cadastro, sem data inventada", () => {
+test("sitemap do site: home, comparativo, cadastro e paginas legais, sem data inventada", () => {
   const s = sitemapSite(O);
   assert.deepEqual(
     s.map((e) => e.url),
-    ["https://psiagente.com.br", "https://psiagente.com.br/comparativo", "https://psiagente.com.br/cadastro"],
+    [
+      "https://psiagente.com.br",
+      "https://psiagente.com.br/comparativo",
+      "https://psiagente.com.br/cadastro",
+      "https://psiagente.com.br/privacidade",
+      "https://psiagente.com.br/termos-operador",
+    ],
   );
   for (const e of s) assert.equal(e.lastModified, undefined);
 });
@@ -514,4 +520,10 @@ test("montarCompartilhamento: artigo com extras, imagem com tamanho e descricao 
   assert.equal("description" in c.openGraph, false);
   assert.equal("description" in c.twitter, false);
   assert.deepEqual(c.twitter.images, ["https://blog.psiagente.com.br/x/imagem-compartilhamento"]);
+});
+
+test("sitemapSite inclui as paginas de privacidade", () => {
+  const caminhos = sitemapSite(O).map(({ url }) => new URL(url).pathname);
+  assert.ok(caminhos.includes("/privacidade"));
+  assert.ok(caminhos.includes("/termos-operador"));
 });

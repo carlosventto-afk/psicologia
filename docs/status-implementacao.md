@@ -1070,3 +1070,10 @@ A pedido do usuário, `permissions.defaultMode` setado como `"acceptEdits"` em `
 Página pública `/comparativo` (Carnê-Leão x Simples Nacional, Anexo III) com captura de lead (`Lead.origem='comparativo'`, LeadNota com resumo, e-mail ao ADM). Migration `20261114000001` aplicada em produção; 33 testes do cálculo passam; fluxo principal verificado em produção com dados descartáveis (apagados). Não verificado: resultado em 375px real, estados PJ negativo/dividendos/empate, honeypot, `/cadastro?origem=comparativo`. Pendências: deploy no EasyPanel (token), conferir o limite de isenção de R$ 5.000 (bruto x base líquida), polimentos de a11y/UX. A ação pública já foi endurecida (limites, dedupe, logs). Os números foram validados por um contador em 2026-11-14; o `noindex` foi removido e a página está no sitemap. Detalhes no `docs/backlog.md` (item 36).
 
 **2026-12-16:** o formulário passou a pedir só Receita mensal e Despesa mensal (total, sem categorias). O honorário do contador deixou de ser campo e virou premissa fixa de R$ 300 no cálculo da PJ (`contadorPadrao`).
+
+## 2026-12-29 — LGPD: retenção do histórico do agente e transparência (entrega 1 de 3)
+
+- Migration `20261228000001_expurgo_historico_agente` **aplicada em produção**: `n8n_chat_histories.criado_em`, função `expurgar_historico_agente()` (30 dias de conversa, 90 de log do agente; só `service_role` executa) e job `pg_cron` diário `expurgo-historico-agente` às 03:00 de Brasília. Na primeira execução saíram 11 linhas antigas de `agent_audit_log` (testes de ago/set); as 316 mensagens de conversa expiram a partir de 2027-01-28.
+- Páginas `/privacidade` e `/termos-operador` (minuta em revisão jurídica; lista de suboperadores em `lib/privacidade-conteudo.js`, precisa de conferência do dono). Dependem de deploy.
+- Decisões: criptografia por coluna adiada (a chave teria que ficar no banco; ganho só contra vazamento de backup); acesso do admin ao conteúdo clínico mantido durante o piloto, e a política declara isso.
+- Próximas entregas: 2 consentimento do paciente pelo link de completar cadastro; 3 exportação do prontuário, arquivamento e guarda.

@@ -15,6 +15,7 @@ const PUBLIC_PATHS = [
   "/sitemap.xml",
   "/robots.txt",
   "/termos",
+  "/privacidade",
   "/carne-leao-automatico",
   "/comparativo",
   "/api/agent/call-tool",

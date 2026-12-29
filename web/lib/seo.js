@@ -126,6 +126,8 @@ export function sitemapSite(o = origens()) {
     { url: o.site, changeFrequency: "monthly", priority: 1 },
     { url: `${o.site}/comparativo`, changeFrequency: "monthly", priority: 0.7 },
     { url: `${o.site}/cadastro`, changeFrequency: "yearly", priority: 0.5 },
+    { url: `${o.site}/privacidade`, changeFrequency: "yearly", priority: 0.3 },
+    { url: `${o.site}/termos-operador`, changeFrequency: "yearly", priority: 0.3 },
   ];
 }
 
