@@ -1085,3 +1085,12 @@ Página pública `/comparativo` (Carnê-Leão x Simples Nacional, Anexo III) com
 - Só registra: nada bloqueia por falta de ciência. Versão do texto vem do servidor (`VERSAO_TEXTO`).
 - Atenção ao implantar: até o deploy do app, o envio do link antigo falha (assinatura da RPC mudou).
 - Verificação: ensaio da migration (rollback) OK, 382 testes, smoke 14/14 em preview, sem resíduo.
+
+## 2026-12-29 — LGPD entrega 3: direitos do titular e guarda
+
+- Migration `20261229000002_titular_e_guarda.sql` (aplicada em produção): `EventoTitular` (append-only), `ultimo_registro_clinico`, `registrar_exportacao_paciente` e `anonimizar_paciente` (prazo padrão 20 anos, constante em `web/lib/guarda.js`).
+- Ficha do paciente: bloco "Dados e guarda" (situação da guarda, exportar dados, anonimizar quando o prazo vence e o paciente está desativado). Exportação em página imprimível e JSON; cada exportação fica registrada.
+- Excluir paciente passa a recusar quando há anamnese (prontuário em guarda). O banco já recusava sessão, cobrança e recibo.
+- Anonimização em vez de exclusão física depois do prazo: sessões, cobranças e recibos ficam (guarda fiscal e FKs). Decisão a confirmar na revisão jurídica, junto com o prazo de 20 anos (Res. CFP 001/2009: mínimo 5 anos; Lei 13.787/2018: 20 anos).
+- Verificação: ensaio da migration (rollback) OK, 389 testes, smoke 12/12 em preview, sem resíduo.
+- Risco conhecido: via API direta com token de dono ainda dá para apagar paciente que só tenha anamnese (sem trigger, porque os smokes limpam dados assim).
