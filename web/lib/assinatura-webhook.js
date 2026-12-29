@@ -26,8 +26,12 @@ export function atualizacaoPorEvento(evento, usuario, agora = new Date()) {
       if (evento.event === "PAYMENT_RECEIVED" && evento.payment?.billingType === "CREDIT_CARD") return null;
 
       // Primeira cobranca do cartao: o plano vem da intencao gravada no checkout.
+      // O id da assinatura pode ja estar salvo (SUBSCRIPTION_CREATED/CHECKOUT_PAID
+      // chegam antes), entao o criterio e' a intencao + pagamento por cartao.
       const planoDoCheckout =
-        usuario.asaas_checkout_plano && !usuario.asaas_subscription_id ? usuario.asaas_checkout_plano : null;
+        usuario.asaas_checkout_plano && evento.payment?.billingType === "CREDIT_CARD"
+          ? usuario.asaas_checkout_plano
+          : null;
       const planoLiberado = planoDoCheckout ?? usuario.plano_pretendido;
       const pendenciaLiberada =
         planoLiberado &&
@@ -106,7 +110,13 @@ export function filtrosDaAtualizacao(evento) {
 // ele combina com o que o checkout recorrente deste usuario geraria.
 // precos: { [plano]: valor } (a rota passa a tabela de PLANOS).
 export function casaPorCustomer(evento, usuario, precos = {}) {
-  if (evento?.event === "SUBSCRIPTION_CREATED") return Boolean(evento.subscription?.id);
+  if (evento?.event === "SUBSCRIPTION_CREATED") {
+    const assinatura = evento.subscription;
+    if (!assinatura?.id || assinatura.billingType !== "CREDIT_CARD") return false;
+    const esperadoAssinatura = precos[usuario.asaas_checkout_plano];
+    if (typeof esperadoAssinatura !== "number") return false;
+    return Math.abs(Number(assinatura.value) - esperadoAssinatura) < 0.005;
+  }
   const pagamento = evento?.payment;
   if (!pagamento?.subscription || pagamento.billingType !== "CREDIT_CARD") return false;
   const esperado = precos[usuario.asaas_checkout_plano];
@@ -192,17 +202,23 @@ export async function processarEventoAssinatura(admin, evento, { precos, agora =
     }
   }
 
-  const marcar = (valores) =>
-    admin.from("EventoAssinatura").update(valores).eq("asaas_event_id", evento.id);
+  // Se nao der para registrar o desfecho, responde 500: o Asaas reenvia e o
+  // registro (ainda false) faz o evento ser reprocessado.
+  const marcar = async (valores) => {
+    const { error } = await admin.from("EventoAssinatura").update(valores).eq("asaas_event_id", evento.id);
+    if (error) console.error("Falha ao atualizar EventoAssinatura:", error);
+    return error ?? null;
+  };
+  const falhaAoMarcar = { status: 500, mensagem: "Erro ao registrar o desfecho do evento." };
 
   if (!usuario) {
-    await marcar({ processado_com_sucesso: true, mensagem_erro: null });
+    if (await marcar({ processado_com_sucesso: true, mensagem_erro: null })) return falhaAoMarcar;
     return { status: 200, mensagem: "OK (assinatura não encontrada)." };
   }
 
   const atualizacao = atualizacaoPorEvento(evento, usuario, agora);
   if (!atualizacao) {
-    await marcar({ processado_com_sucesso: true, mensagem_erro: null });
+    if (await marcar({ processado_com_sucesso: true, mensagem_erro: null })) return falhaAoMarcar;
     return { status: 200, mensagem: "OK", usuario, atualizacao: null, aplicou: false };
   }
 
@@ -218,6 +234,6 @@ export async function processarEventoAssinatura(admin, evento, { precos, agora =
     return { status: 500, mensagem: "Erro ao atualizar plano do usuário." };
   }
 
-  await marcar({ processado_com_sucesso: true, mensagem_erro: null });
+  if (await marcar({ processado_com_sucesso: true, mensagem_erro: null })) return falhaAoMarcar;
   return { status: 200, mensagem: "OK", usuario, atualizacao, aplicou: true };
 }

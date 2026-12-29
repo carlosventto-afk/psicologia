@@ -16,8 +16,25 @@ import {
   criarCheckoutRecorrenteAsaas,
   cancelarCheckoutAsaas,
   erroAsaasJaEncerrado,
+  erroAsaasJaPago,
 } from "@/lib/asaas";
 import { temAssinaturaViva } from "@/lib/assinatura-viva";
+
+// Cancela o checkout aberto; devolve { error } (mensagem em português) ou null.
+// Já encerrado/inexistente conta como sucesso; já pago pede para aguardar; o resto aborta.
+async function cancelarCheckoutAberto(checkoutId) {
+  try {
+    await cancelarCheckoutAsaas(checkoutId);
+  } catch (err) {
+    if (erroAsaasJaPago(err)) {
+      return { error: "Seu pagamento está sendo processado; aguarde alguns minutos." };
+    }
+    if (!erroAsaasJaEncerrado(err)) {
+      return { error: "Não foi possível cancelar seu pagamento anterior em aberto. Tente novamente." };
+    }
+  }
+  return null;
+}
 
 // CPF válido + cliente no Asaas (cria se faltar). Compartilhado por escolherPlano
 // e escolherPlanoCartao. Devolve { error } ou { customerId }.
@@ -103,14 +120,11 @@ export async function escolherPlano(planoAlvo, prevState, formData) {
     if (cliente.error) return { error: cliente.error };
     const asaasCustomerId = cliente.customerId;
 
-    // Checkout de cartao aberto e' abandonado ao ir para boleto/Pix: melhor esforco
-    // cancelar no Asaas; as colunas sao limpas junto com a nova assinatura.
+    // Checkout de cartao aberto e' abandonado ao ir para boleto/Pix: cancela no Asaas
+    // (aborta se nao der, para nao haver duas cobrancas possiveis); as colunas sao limpas junto com a nova assinatura.
     if (usuario.asaas_checkout_id) {
-      try {
-        await cancelarCheckoutAsaas(usuario.asaas_checkout_id);
-      } catch (err) {
-        // segue
-      }
+      const falha = await cancelarCheckoutAberto(usuario.asaas_checkout_id);
+      if (falha) return falha;
     }
 
     let assinatura;
@@ -256,13 +270,8 @@ export async function escolherPlanoCartao(planoAlvo, prevState, formData) {
     }
   }
   if (usuario.asaas_checkout_id) {
-    try {
-      await cancelarCheckoutAsaas(usuario.asaas_checkout_id);
-    } catch (err) {
-      if (!erroAsaasJaEncerrado(err)) {
-        return { error: "Não foi possível cancelar seu pagamento anterior em aberto. Tente novamente." };
-      }
-    }
+    const falha = await cancelarCheckoutAberto(usuario.asaas_checkout_id);
+    if (falha) return falha;
   }
 
   const origem = process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";

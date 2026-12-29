@@ -225,8 +225,14 @@ test("localizarUsuario por customer exige cartao, subscription e valor do plano 
     assert.equal(r, null, JSON.stringify(extra));
   }
   assert.equal(casaPorCustomer(eventoCartao(), { asaas_checkout_plano: null }, PRECOS), false);
-  assert.equal(casaPorCustomer({ event: "SUBSCRIPTION_CREATED", subscription: { id: "s" } }, {}, PRECOS), true);
-  assert.equal(casaPorCustomer({ event: "SUBSCRIPTION_CREATED", subscription: {} }, {}, PRECOS), false);
+  const u = { asaas_checkout_plano: "gestao" };
+  const sub = (extra) => ({ event: "SUBSCRIPTION_CREATED", subscription: { id: "s", billingType: "CREDIT_CARD", value: 49.9, ...extra } });
+  assert.equal(casaPorCustomer(sub(), u, PRECOS), true);
+  assert.equal(casaPorCustomer(sub({ id: undefined }), u, PRECOS), false);
+  assert.equal(casaPorCustomer(sub({ billingType: "BOLETO" }), u, PRECOS), false);
+  assert.equal(casaPorCustomer(sub({ billingType: undefined }), u, PRECOS), false);
+  assert.equal(casaPorCustomer(sub({ value: 79.9 }), u, PRECOS), false);
+  assert.equal(casaPorCustomer(sub(), {}, PRECOS), false);
 });
 
 test("localizarUsuario propaga erro do banco", async () => {
@@ -391,4 +397,104 @@ test("CHECKOUT_EXPIRED aplica o filtro do checkout no update", async () => {
     ["id", "u1"],
     ["asaas_checkout_id", "chk_fake1"],
   ]);
+});
+
+// Admin falso com um unico usuario mutavel: o UPDATE altera o objeto, as buscas leem dele.
+function adminSequencia(usuario) {
+  const eventos = {};
+  return {
+    eventos,
+    from(tabela) {
+      if (tabela === "Usuarios") {
+        return {
+          select: () => {
+            const filtros = [];
+            const b = {
+              eq: (c, v) => (filtros.push((u) => u[c] === v), b),
+              is: (c) => (filtros.push((u) => u[c] == null), b),
+              not: (c) => (filtros.push((u) => u[c] != null), b),
+              maybeSingle: async () => ({ data: filtros.every((f) => f(usuario)) ? { ...usuario } : null, error: null }),
+            };
+            return b;
+          },
+          update: (valores) => {
+            const filtros = [];
+            const b = {
+              eq: (c, v) => (filtros.push((u) => u[c] === v), b),
+              then: (res) => {
+                if (filtros.every((f) => f(usuario))) Object.assign(usuario, valores);
+                return Promise.resolve({ error: null }).then(res);
+              },
+            };
+            return b;
+          },
+        };
+      }
+      return {
+        insert: async (l) => ((eventos[l.asaas_event_id] = { processado_com_sucesso: l.processado_com_sucesso }), { error: null }),
+        update: (v) => ({ eq: async (_c, id) => (Object.assign(eventos[id], v), { error: null }) }),
+      };
+    },
+  };
+}
+
+for (const [nome, eventoAssinatura] of [
+  [
+    "SUBSCRIPTION_CREATED",
+    { id: "evt_a", event: "SUBSCRIPTION_CREATED", subscription: { id: "sub_fake9", customer: "cus_fake1", billingType: "CREDIT_CARD", value: 49.9 } },
+  ],
+  ["CHECKOUT_PAID", { id: "evt_a", event: "CHECKOUT_PAID", checkout: { id: "chk_fake1", subscription: "sub_fake9" } }],
+]) {
+  test(`${nome} e depois PAYMENT_CONFIRMED ativam o plano do checkout`, async () => {
+    const usuario = {
+      id: "u1",
+      nome: "Fulana Ficticia",
+      asaas_customer_id: "cus_fake1",
+      asaas_checkout_id: "chk_fake1",
+      asaas_checkout_plano: "gestao",
+      asaas_subscription_id: null,
+      plano: "gratis",
+      plano_pago: null,
+      plano_pretendido: null,
+      plano_pretendido_a_partir_de: null,
+    };
+    const admin = adminSequencia(usuario);
+    const r1 = await processarEventoAssinatura(admin, eventoAssinatura, { precos: PRECOS, agora });
+    assert.equal(r1.aplicou, true);
+    assert.equal(usuario.asaas_subscription_id, "sub_fake9");
+    assert.equal(usuario.asaas_checkout_plano, "gestao");
+
+    const r2 = await processarEventoAssinatura(admin, { id: "evt_b", ...eventoCartao() }, { precos: PRECOS, agora });
+    assert.equal(r2.status, 200);
+    assert.equal(usuario.plano, "gestao");
+    assert.equal(usuario.plano_pago, "gestao");
+    assert.equal(usuario.assinatura_status, "ativa");
+    assert.equal(usuario.asaas_checkout_plano, null);
+    assert.equal(usuario.asaas_checkout_id, null);
+    // O e-mail ao admin sai quando a atualizacao traz plano_pago.
+    assert.equal(Boolean(r2.atualizacao.plano_pago), true);
+  });
+}
+
+test("pagamento de boleto nao consome o plano do checkout", () => {
+  const u = { ...usuarioBase, asaas_checkout_id: "chk_fake1", asaas_checkout_plano: "gestao", asaas_subscription_id: "sub_fake1" };
+  const r = atualizacaoPorEvento(
+    { event: "PAYMENT_CONFIRMED", payment: { subscription: "sub_fake1", billingType: "BOLETO" } },
+    u,
+    agora,
+  );
+  assert.equal(r.plano_pago, undefined);
+});
+
+test("falha ao registrar o desfecho do evento responde 500", async () => {
+  const base = adminSequencia({ id: "u1", asaas_subscription_id: "sub_fake1", plano_pago: "gestao" });
+  const admin = {
+    from(t) {
+      const q = base.from(t);
+      if (t === "EventoAssinatura") return { ...q, update: () => ({ eq: async () => ({ error: { message: "x" } }) }) };
+      return q;
+    },
+  };
+  const r = await processarEventoAssinatura(admin, eventoPagamento, { precos: PRECOS, agora });
+  assert.equal(r.status, 500);
 });

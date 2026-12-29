@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 process.env.ASAAS_API_KEY = "chave-ficticia";
-const { criarCheckoutRecorrenteAsaas, cancelarCheckoutAsaas, erroAsaasJaEncerrado } = await import("./asaas.js");
+const { criarCheckoutRecorrenteAsaas, cancelarCheckoutAsaas, erroAsaasJaEncerrado, erroAsaasJaPago } = await import("./asaas.js");
 
 function stubFetch(resposta) {
   const chamadas = [];
@@ -69,4 +69,15 @@ test("erro do Asaas carrega o status HTTP e erroAsaasJaEncerrado reconhece nao e
   assert.equal(erroAsaasJaEncerrado(erro), true);
   assert.equal(erroAsaasJaEncerrado(Object.assign(new Error("Falha interna"), { status: 500 })), false);
   assert.equal(erroAsaasJaEncerrado(new Error("Assinatura já cancelada")), true);
+});
+
+test("recusas de cancelamento nao contam como ja encerrado", () => {
+  for (const msg of ["Este checkout não pode ser cancelado.", "A assinatura não pode ser removida no momento.", "Checkout expirado para alteração"]) {
+    assert.equal(erroAsaasJaEncerrado(new Error(msg)), false, msg);
+  }
+  for (const msg of ["Checkout não encontrado", "Assinatura já foi cancelada", "Checkout já expirou", "Assinatura já removida"]) {
+    assert.equal(erroAsaasJaEncerrado(new Error(msg)), msg === "Checkout já expirou" ? false : true, msg);
+  }
+  assert.equal(erroAsaasJaPago(new Error("Este checkout já foi pago.")), true);
+  assert.equal(erroAsaasJaPago(new Error("Este checkout não pode ser cancelado.")), false);
 });

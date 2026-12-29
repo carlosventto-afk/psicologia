@@ -116,11 +116,17 @@ export async function cancelarCheckoutAsaas(checkoutId) {
   await asaasFetch(`/checkouts/${checkoutId}/cancel`, { method: "POST" });
 }
 
-// Cancelar algo que o Asaas ja nao tem (404) ou que ja foi encerrado/pago/expirado
-// nao e' falha: o objetivo (nao sobrar nada aberto) ja esta cumprido.
+// Cancelar algo que o Asaas ja nao tem (404) ou que ja foi encerrado nao e' falha:
+// o objetivo (nao sobrar nada aberto) ja esta cumprido. Recusas como "nao pode ser
+// cancelado" NAO entram aqui.
 export function erroAsaasJaEncerrado(err) {
   if (err?.status === 404) return true;
-  return /n[ãa]o encontrad|n[ãa]o existe|inexistente|j[áa] (foi )?(cancelad|removid|pag|expirad)|cancelad|expirad|removid/i.test(
+  return /n[ãa]o encontrad|j[áa] (foi )?(cancelad|removid|expirad)/i.test(String(err?.message ?? ""));
+}
+
+// Checkout/assinatura que ja foi pago: nao da para cancelar, o webhook vai tratar.
+export function erroAsaasJaPago(err) {
+  return /j[áa] (foi )?pag|est[áa] pag|pagamento (j[áa] )?(foi )?(realizado|confirmado|efetuado)/i.test(
     String(err?.message ?? ""),
   );
 }
