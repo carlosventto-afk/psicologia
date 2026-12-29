@@ -7,6 +7,10 @@ import { diaDaSemanaAbreviado } from "@/lib/periodo-agenda";
 import { desativarPaciente, reativarPaciente } from "@/lib/actions/pacientes";
 import ExcluirPacienteBotao from "@/components/ExcluirPacienteBotao";
 import GerarLinkCadastroBotao from "@/components/GerarLinkCadastroBotao";
+import CienciaPrivacidadePaciente from "@/components/CienciaPrivacidadePaciente";
+import { listarCienciasDoPaciente } from "@/lib/data/ciencia-privacidade";
+import { statusCiencia, rotuloMetodo, rotuloDeclarante } from "@/lib/ciencia-privacidade";
+import { VERSAO_TEXTO } from "@/lib/privacidade-conteudo";
 import { formatarMoeda } from "@/lib/formatar-moeda";
 import { calcularCreditoDisponivel } from "@/lib/data/recebimentos";
 import { usarCreditoNaSessao, excluirRecebimento } from "@/lib/actions/recebimentos";
@@ -55,7 +59,7 @@ export default async function PaginaDetalhePaciente({ params, searchParams }) {
   const aba = ABAS.some((a) => a.chave === abaParam) ? abaParam : "dados";
   const pacienteId = Number(id);
   const mesAtivo = await competenciaAtual(mesParam);
-  const [paciente, sessoes, anamnese, followups, propostaAtiva, credito, responsaveis, paraVincular] = await Promise.all([
+  const [paciente, sessoes, anamnese, followups, propostaAtiva, credito, responsaveis, paraVincular, ciencias] = await Promise.all([
     buscarPaciente(pacienteId),
     listarSessoesDoPaciente(pacienteId),
     buscarAnamnese(pacienteId),
@@ -64,7 +68,19 @@ export default async function PaginaDetalhePaciente({ params, searchParams }) {
     calcularCreditoDisponivel(pacienteId),
     listarResponsaveisDoPaciente(pacienteId),
     listarResponsaveisParaVincular(pacienteId),
+    listarCienciasDoPaciente(pacienteId),
   ]);
+  const statusPrivacidade = statusCiencia(ciencias, VERSAO_TEXTO);
+  const ROTULOS_PRIVACIDADE = {
+    pendente: ["Ciência pendente", "text-muted"],
+    ciente: ["Ciente", "text-green-700"],
+    versao_anterior: ["Ciente de versão anterior do texto", "text-amber-700"],
+  };
+  const [rotuloPriv, corPriv] = ROTULOS_PRIVACIDADE[statusPrivacidade.estado];
+  const u = statusPrivacidade.ultima;
+  const detalhePriv = u
+    ? `${new Date(u.registrado_em).toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" })}, ${rotuloMetodo(u.metodo)}, ${rotuloDeclarante(u)} (texto ${u.versao_texto})`
+    : null;
   const [elegiveis, cobrancas, contas] =
     aba === "cobrancas"
       ? await Promise.all([
@@ -202,6 +218,8 @@ export default async function PaginaDetalhePaciente({ params, searchParams }) {
           )}
 
           <GerarLinkCadastroBotao pacienteId={pacienteId} />
+
+          <CienciaPrivacidadePaciente pacienteId={pacienteId} rotuloStatus={rotuloPriv} corStatus={corPriv} detalhe={detalhePriv} />
 
           <div className="space-y-2">
             <h2 className="text-lg font-bold text-navy">Responsáveis Financeiros</h2>
