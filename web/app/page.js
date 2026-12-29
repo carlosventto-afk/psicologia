@@ -317,6 +317,7 @@ export default async function PaginaInicial() {
             <a href={BLOG_URL}>Blog</a>
             <Link href="/login">Entrar</Link>
             <Link href="/termos">Termos</Link>
+            <Link href="/privacidade">Privacidade</Link>
             <a
               href="https://wa.me/5591981910295"
               target="_blank"
