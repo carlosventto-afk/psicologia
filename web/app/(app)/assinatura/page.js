@@ -1,4 +1,5 @@
 import { buscarUsuarioAtual } from "@/lib/data/usuario";
+import { temAssinaturaViva } from "@/lib/assinatura-viva";
 import { PLANOS } from "@/lib/planos";
 import { escolherPlano, escolherPlanoCartao } from "@/lib/actions/assinatura";
 import EscolherPlanoForm from "@/components/EscolherPlanoForm";
@@ -7,6 +8,7 @@ import { formatarMoeda } from "@/lib/formatar-moeda";
 
 export default async function PaginaAssinatura() {
   const usuario = await buscarUsuarioAtual();
+  const assinaturaViva = temAssinaturaViva(usuario);
 
   return (
     <div className="space-y-4">
@@ -61,7 +63,7 @@ export default async function PaginaAssinatura() {
               <EscolherPlanoForm action={escolherPlano.bind(null, plano.id)} />
             ) : (
               <div className="space-y-2">
-                {!usuario.asaas_subscription_id || !usuario.assinatura_status ? (
+                {!assinaturaViva ? (
                   <EscolherPlanoForm
                     action={escolherPlanoCartao.bind(null, plano.id)}
                     rotulo="Cartão, cobrança automática"
@@ -69,7 +71,7 @@ export default async function PaginaAssinatura() {
                 ) : null}
                 <EscolherPlanoForm
                   action={escolherPlano.bind(null, plano.id)}
-                  rotulo="Boleto ou Pix, fatura todo mês"
+                  rotulo={assinaturaViva ? "Trocar para este plano" : "Boleto ou Pix, fatura todo mês"}
                 />
               </div>
             )}

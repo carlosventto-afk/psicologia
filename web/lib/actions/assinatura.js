@@ -15,7 +15,9 @@ import {
   cancelarAssinaturaAsaas,
   criarCheckoutRecorrenteAsaas,
   cancelarCheckoutAsaas,
+  erroAsaasJaEncerrado,
 } from "@/lib/asaas";
+import { temAssinaturaViva } from "@/lib/assinatura-viva";
 
 // CPF válido + cliente no Asaas (cria se faltar). Compartilhado por escolherPlano
 // e escolherPlanoCartao. Devolve { error } ou { customerId }.
@@ -48,15 +50,8 @@ export async function escolherPlano(planoAlvo, prevState, formData) {
   const usuario = await buscarUsuarioAtual();
   const admin = createAdminClient();
 
-  // Assinatura "viva" = existe um asaas_subscription_id E já tivemos alguma
-  // confirmação de status pra ela (ativa/inadimplente). Se assinatura_status
-  // ainda é null/undefined com um asaas_subscription_id presente, é um
-  // checkout abandonado (nenhum webhook chegou a confirmar) -- tratamos como
-  // se não houvesse assinatura viva, pra permitir tentar de novo.
-  const temAssinaturaViva =
-    Boolean(usuario.asaas_subscription_id) &&
-    Boolean(usuario.assinatura_status) &&
-    usuario.assinatura_status !== "cancelada";
+  // Ver temAssinaturaViva (compartilhado com a pagina /assinatura).
+  const assinaturaViva = temAssinaturaViva(usuario);
 
   // Um profissional inadimplente tem usuario.plano rebaixado pra "gratis",
   // mas ainda pode ter uma assinatura viva no Asaas pra cancelar -- nesse
@@ -66,11 +61,11 @@ export async function escolherPlano(planoAlvo, prevState, formData) {
   // temporário, então escolher o mesmo plano é contratá-lo de verdade.
   const emTeste = Boolean(usuario.teste_plano);
 
-  if (!emTeste && planoAlvo === usuario.plano && !(planoAlvo === "gratis" && temAssinaturaViva)) {
+  if (!emTeste && planoAlvo === usuario.plano && !(planoAlvo === "gratis" && assinaturaViva)) {
     return { error: "Você já está nesse plano." };
   }
 
-  if (!temAssinaturaViva) {
+  if (!assinaturaViva) {
     if (planoAlvo === "gratis" && emTeste) {
       // Encerra o teste voluntariamente: volta pro Grátis agora.
       const { error: erroEncerrar } = await admin
@@ -108,6 +103,16 @@ export async function escolherPlano(planoAlvo, prevState, formData) {
     if (cliente.error) return { error: cliente.error };
     const asaasCustomerId = cliente.customerId;
 
+    // Checkout de cartao aberto e' abandonado ao ir para boleto/Pix: melhor esforco
+    // cancelar no Asaas; as colunas sao limpas junto com a nova assinatura.
+    if (usuario.asaas_checkout_id) {
+      try {
+        await cancelarCheckoutAsaas(usuario.asaas_checkout_id);
+      } catch (err) {
+        // segue
+      }
+    }
+
     let assinatura;
     try {
       assinatura = await criarAssinaturaAsaas({
@@ -136,6 +141,8 @@ export async function escolherPlano(planoAlvo, prevState, formData) {
       .update({
         asaas_customer_id: asaasCustomerId,
         asaas_subscription_id: assinatura.id,
+        asaas_checkout_id: null,
+        asaas_checkout_plano: null,
         plano_pretendido: planoAlvo,
         plano_pretendido_a_partir_de: null,
       })
@@ -229,30 +236,32 @@ export async function escolherPlanoCartao(planoAlvo, prevState, formData) {
     return { error: "Você já está nesse plano." };
   }
 
-  const temAssinaturaViva =
-    Boolean(usuario.asaas_subscription_id) &&
-    Boolean(usuario.assinatura_status) &&
-    usuario.assinatura_status !== "cancelada";
-  if (temAssinaturaViva) {
+  if (temAssinaturaViva(usuario)) {
     return { error: "Você já tem uma assinatura ativa. Use o botão do plano para trocar de plano." };
   }
 
   const cliente = await garantirClienteAsaas(usuario);
   if (cliente.error) return { error: cliente.error };
 
-  // Restos de tentativas abandonadas: melhor esforço, não bloqueiam o fluxo.
+  // Restos de tentativas abandonadas: so segue se o Asaas confirma que nao ha mais
+  // nada aberto (cancelado agora, ou ja inexistente/encerrado). Qualquer outra falha
+  // aborta, para nao ficar com duas cobrancas possiveis.
   if (usuario.asaas_subscription_id) {
     try {
       await cancelarAssinaturaAsaas(usuario.asaas_subscription_id);
     } catch (err) {
-      // segue
+      if (!erroAsaasJaEncerrado(err)) {
+        return { error: "Não foi possível cancelar sua tentativa de assinatura anterior. Tente novamente." };
+      }
     }
   }
   if (usuario.asaas_checkout_id) {
     try {
       await cancelarCheckoutAsaas(usuario.asaas_checkout_id);
     } catch (err) {
-      // segue
+      if (!erroAsaasJaEncerrado(err)) {
+        return { error: "Não foi possível cancelar seu pagamento anterior em aberto. Tente novamente." };
+      }
     }
   }
 
@@ -284,13 +293,18 @@ export async function escolherPlanoCartao(planoAlvo, prevState, formData) {
     .update({
       asaas_customer_id: cliente.customerId,
       asaas_checkout_id: checkout.id,
+      asaas_checkout_plano: planoAlvo,
       asaas_subscription_id: null,
-      plano_pretendido: planoAlvo,
-      plano_pretendido_a_partir_de: null,
     })
     .eq("id", usuario.id);
 
   if (error) {
+    // O checkout ja existe no Asaas: melhor esforco para nao deixar link pagavel solto.
+    try {
+      await cancelarCheckoutAsaas(checkout.id);
+    } catch (err) {
+      // segue
+    }
     return { error: "Não foi possível iniciar a assinatura. Tente novamente." };
   }
 
