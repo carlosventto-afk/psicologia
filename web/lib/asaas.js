@@ -17,7 +17,9 @@ async function asaasFetch(path, options = {}) {
   });
   const dados = await resposta.json();
   if (!resposta.ok) {
-    throw new Error(dados.errors?.[0]?.description || `Erro na API do Asaas (${resposta.status})`);
+    const erro = new Error(dados.errors?.[0]?.description || `Erro na API do Asaas (${resposta.status})`);
+    erro.status = resposta.status;
+    throw erro;
   }
   return dados;
 }
@@ -112,4 +114,13 @@ export async function criarCheckoutRecorrenteAsaas({
 
 export async function cancelarCheckoutAsaas(checkoutId) {
   await asaasFetch(`/checkouts/${checkoutId}/cancel`, { method: "POST" });
+}
+
+// Cancelar algo que o Asaas ja nao tem (404) ou que ja foi encerrado/pago/expirado
+// nao e' falha: o objetivo (nao sobrar nada aberto) ja esta cumprido.
+export function erroAsaasJaEncerrado(err) {
+  if (err?.status === 404) return true;
+  return /n[ãa]o encontrad|n[ãa]o existe|inexistente|j[áa] (foi )?(cancelad|removid|pag|expirad)|cancelad|expirad|removid/i.test(
+    String(err?.message ?? ""),
+  );
 }

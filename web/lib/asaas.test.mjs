@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 process.env.ASAAS_API_KEY = "chave-ficticia";
-const { criarCheckoutRecorrenteAsaas, cancelarCheckoutAsaas } = await import("./asaas.js");
+const { criarCheckoutRecorrenteAsaas, cancelarCheckoutAsaas, erroAsaasJaEncerrado } = await import("./asaas.js");
 
 function stubFetch(resposta) {
   const chamadas = [];
@@ -60,4 +60,13 @@ test("cancelarCheckoutAsaas chama POST /checkouts/{id}/cancel", async () => {
   assert.equal(chamadas.length, 1);
   assert.match(chamadas[0].url, /\/checkouts\/chk_123\/cancel$/);
   assert.equal(chamadas[0].options.method, "POST");
+});
+
+test("erro do Asaas carrega o status HTTP e erroAsaasJaEncerrado reconhece nao encontrado", async () => {
+  globalThis.fetch = async () => ({ ok: false, status: 404, json: async () => ({ errors: [{ description: "x" }] }) });
+  const erro = await cancelarCheckoutAsaas("chk_fake").catch((e) => e);
+  assert.equal(erro.status, 404);
+  assert.equal(erroAsaasJaEncerrado(erro), true);
+  assert.equal(erroAsaasJaEncerrado(Object.assign(new Error("Falha interna"), { status: 500 })), false);
+  assert.equal(erroAsaasJaEncerrado(new Error("Assinatura já cancelada")), true);
 });
