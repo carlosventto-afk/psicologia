@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chavesDeBusca, atualizacaoPorEvento, localizarUsuario } from "./assinatura-webhook.js";
+import {
+  chavesDeBusca,
+  atualizacaoPorEvento,
+  localizarUsuario,
+  casaPorCustomer,
+  filtrosDaAtualizacao,
+  processarEventoAssinatura,
+} from "./assinatura-webhook.js";
 
 const agora = new Date("2030-01-15T12:00:00.000Z");
 const usuarioBase = {
@@ -74,7 +81,7 @@ test("PAYMENT_OVERDUE marca inadimplente", () => {
 
 test("CHECKOUT_EXPIRED limpa pendencia se nao ha assinatura", () => {
   const r = atualizacaoPorEvento({ event: "CHECKOUT_EXPIRED", checkout: { id: "chk_fake1" } }, usuarioBase, agora);
-  assert.deepEqual(r, { asaas_checkout_id: null, plano_pretendido: null, plano_pretendido_a_partir_de: null });
+  assert.deepEqual(r, { asaas_checkout_id: null, asaas_checkout_plano: null });
   const c = atualizacaoPorEvento({ event: "CHECKOUT_CANCELED", checkout: { id: "chk_fake1" } }, usuarioBase, agora);
   assert.deepEqual(c, r);
 });
@@ -94,7 +101,7 @@ test("CHECKOUT_PAID e SUBSCRIPTION_CREATED gravam assinatura quando ausente", ()
   assert.deepEqual(pago, { asaas_subscription_id: "sub_fake3" });
   const criada = atualizacaoPorEvento(
     { event: "SUBSCRIPTION_CREATED", subscription: { id: "sub_fake4" } },
-    usuarioBase,
+    { ...usuarioBase, asaas_checkout_id: "chk_fake1" },
     agora,
   );
   assert.deepEqual(criada, { asaas_subscription_id: "sub_fake4" });
@@ -105,7 +112,7 @@ test("SUBSCRIPTION_CREATED sem id ou com assinatura ja gravada devolve null", ()
   assert.equal(
     atualizacaoPorEvento(
       { event: "SUBSCRIPTION_CREATED", subscription: { id: "sub_fake4" } },
-      { ...usuarioBase, asaas_subscription_id: "sub_fake1" },
+      { ...usuarioBase, asaas_checkout_id: "chk_fake1", asaas_subscription_id: "sub_fake1" },
       agora,
     ),
     null,
@@ -140,6 +147,12 @@ test("CHECKOUT_PAID resolve a assinatura por payment.subscription", () => {
   assert.deepEqual(r, { asaas_subscription_id: "sub_fake5" });
 });
 
+const PRECOS = { gestao: 49.9, marketing: 39.9 };
+const eventoCartao = (extra = {}) => ({
+  event: "PAYMENT_CONFIRMED",
+  payment: { subscription: "sub_fake9", customer: "cus_fake1", billingType: "CREDIT_CARD", value: 49.9, ...extra },
+});
+
 // Admin falso: registra as consultas e responde conforme a coluna do eq().
 function adminFalso(linhas) {
   const consultas = [];
@@ -164,8 +177,12 @@ function adminFalso(linhas) {
 }
 
 test("localizarUsuario tenta assinatura, depois checkout, depois customer", async () => {
-  const admin = adminFalso({ asaas_customer_id: { cus_fake1: { id: "u1" } } });
-  const u = await localizarUsuario(admin, { subscription: "sub_fake1", checkout: "chk_fake1", customer: "cus_fake1" });
+  const admin = adminFalso({ asaas_customer_id: { cus_fake1: { id: "u1", asaas_checkout_plano: "gestao" } } });
+  const u = await localizarUsuario(
+    admin,
+    { subscription: "sub_fake1", checkout: "chk_fake1", customer: "cus_fake1" },
+    { evento: eventoCartao(), precos: PRECOS },
+  );
   assert.equal(u.id, "u1");
   assert.deepEqual(
     admin.consultas.map((f) => f[0][1]),
@@ -175,7 +192,7 @@ test("localizarUsuario tenta assinatura, depois checkout, depois customer", asyn
 
 test("localizarUsuario por customer exige sem assinatura e com checkout", async () => {
   const admin = adminFalso({ asaas_customer_id: { cus_fake1: { id: "u1" } } });
-  await localizarUsuario(admin, { subscription: null, checkout: null, customer: "cus_fake1" });
+  await localizarUsuario(admin, { subscription: null, checkout: null, customer: "cus_fake1" }, { evento: eventoCartao(), precos: PRECOS });
   assert.deepEqual(admin.consultas[0].slice(1), [
     ["is", "asaas_subscription_id", null],
     ["not", "asaas_checkout_id", "is", null],
@@ -196,4 +213,182 @@ test("localizarUsuario devolve null quando nada casa ou sem chaves", async () =>
   const vazio = adminFalso({});
   assert.equal(await localizarUsuario(vazio, { subscription: null, checkout: null, customer: null }), null);
   assert.equal(vazio.consultas.length, 0);
+});
+
+test("localizarUsuario por customer exige cartao, subscription e valor do plano do checkout", async () => {
+  const linhas = { asaas_customer_id: { cus_fake1: { id: "u1", asaas_checkout_plano: "gestao" } } };
+  const chaves = { subscription: null, checkout: null, customer: "cus_fake1" };
+  const ok = await localizarUsuario(adminFalso(linhas), chaves, { evento: eventoCartao(), precos: PRECOS });
+  assert.equal(ok.id, "u1");
+  for (const extra of [{ billingType: "BOLETO" }, { subscription: null }, { value: 79.9 }]) {
+    const r = await localizarUsuario(adminFalso(linhas), chaves, { evento: eventoCartao(extra), precos: PRECOS });
+    assert.equal(r, null, JSON.stringify(extra));
+  }
+  assert.equal(casaPorCustomer(eventoCartao(), { asaas_checkout_plano: null }, PRECOS), false);
+  assert.equal(casaPorCustomer({ event: "SUBSCRIPTION_CREATED", subscription: { id: "s" } }, {}, PRECOS), true);
+  assert.equal(casaPorCustomer({ event: "SUBSCRIPTION_CREATED", subscription: {} }, {}, PRECOS), false);
+});
+
+test("localizarUsuario propaga erro do banco", async () => {
+  const admin = { from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: new Error("boom") }) }) }) }) };
+  await assert.rejects(localizarUsuario(admin, { subscription: "s", checkout: null, customer: null }), /boom/);
+});
+
+test("chavesDeBusca expoe customer de SUBSCRIPTION_CREATED", () => {
+  const r = chavesDeBusca({ event: "SUBSCRIPTION_CREATED", subscription: { id: "sub_fake1", customer: "cus_fake1" } });
+  assert.deepEqual(r, { subscription: "sub_fake1", customer: "cus_fake1", checkout: null });
+});
+
+test("SUBSCRIPTION_CREATED sem checkout aberto nao grava assinatura", () => {
+  assert.equal(
+    atualizacaoPorEvento({ event: "SUBSCRIPTION_CREATED", subscription: { id: "sub_fake4" } }, usuarioBase, agora),
+    null,
+  );
+});
+
+test("primeira cobranca do cartao ativa o plano do checkout e preserva nada pendente", () => {
+  const u = {
+    ...usuarioBase,
+    asaas_checkout_id: "chk_fake1",
+    asaas_checkout_plano: "gestao_marketing",
+    plano_pretendido: "gratis",
+    plano_pretendido_a_partir_de: "2031-01-01T00:00:00Z",
+  };
+  const r = atualizacaoPorEvento(eventoCartao(), u, agora);
+  assert.equal(r.plano, "gestao_marketing");
+  assert.equal(r.plano_pago, "gestao_marketing");
+  assert.equal(r.plano_pretendido, null);
+  assert.equal(r.plano_pretendido_a_partir_de, null);
+  assert.equal(r.asaas_checkout_id, null);
+  assert.equal(r.asaas_checkout_plano, null);
+  assert.equal(r.asaas_subscription_id, "sub_fake9");
+});
+
+test("CHECKOUT_EXPIRED nao mexe em plano_pretendido e filtra pelo checkout do evento", () => {
+  const u = { ...usuarioBase, plano_pretendido: "gratis", asaas_checkout_id: "chk_fake1" };
+  const r = atualizacaoPorEvento({ event: "CHECKOUT_EXPIRED", checkout: { id: "chk_fake1" } }, u, agora);
+  assert.equal("plano_pretendido" in r, false);
+  assert.deepEqual(filtrosDaAtualizacao({ event: "CHECKOUT_EXPIRED", checkout: { id: "chk_fake1" } }), {
+    asaas_checkout_id: "chk_fake1",
+  });
+  assert.deepEqual(filtrosDaAtualizacao({ event: "PAYMENT_CONFIRMED" }), {});
+});
+
+test("PAYMENT_RECEIVED de cartao e ignorado; de boleto/Pix continua", () => {
+  const u = { ...usuarioBase, plano_pago: "gestao", asaas_subscription_id: "sub_fake1" };
+  assert.equal(atualizacaoPorEvento({ ...eventoCartao(), event: "PAYMENT_RECEIVED" }, u, agora), null);
+  for (const billingType of ["BOLETO", "PIX"]) {
+    const r = atualizacaoPorEvento(
+      { event: "PAYMENT_RECEIVED", payment: { subscription: "sub_fake1", billingType } },
+      u,
+      agora,
+    );
+    assert.equal(r.assinatura_status, "ativa");
+  }
+  assert.equal(
+    atualizacaoPorEvento({ ...eventoCartao(), event: "PAYMENT_CONFIRMED" }, u, agora).assinatura_status,
+    "ativa",
+  );
+});
+
+// Admin falso completo para processarEventoAssinatura.
+function adminCompleto({ usuarios = {}, eventos = {}, erroLookup = null, erroUpdate = null } = {}) {
+  const estado = { eventos, atualizacoesUsuarios: [], inserts: 0 };
+  return {
+    estado,
+    from(tabela) {
+      if (tabela === "Usuarios") {
+        return {
+          select: () => {
+            const b = {
+              eq: (col, val) => ((b.val = val), (b.col = col), b),
+              is: () => b,
+              not: () => b,
+              maybeSingle: async () =>
+                erroLookup ? { data: null, error: erroLookup } : { data: usuarios[b.col]?.[b.val] ?? null, error: null },
+            };
+            return b;
+          },
+          update: (valores) => {
+            const filtros = [];
+            const b = {
+              eq: (c, v) => (filtros.push([c, v]), b),
+              then: (res) => {
+                if (!erroUpdate) estado.atualizacoesUsuarios.push({ valores, filtros });
+                return Promise.resolve({ error: erroUpdate }).then(res);
+              },
+            };
+            return b;
+          },
+        };
+      }
+      return {
+        insert: async (linha) => {
+          if (estado.eventos[linha.asaas_event_id]) return { error: { code: "23505" } };
+          estado.inserts += 1;
+          estado.eventos[linha.asaas_event_id] = { processado_com_sucesso: linha.processado_com_sucesso };
+          return { error: null };
+        },
+        select: () => ({
+          eq: (_c, id) => ({ maybeSingle: async () => ({ data: estado.eventos[id] ?? null, error: null }) }),
+        }),
+        update: (valores) => ({
+          eq: async (_c, id) => {
+            Object.assign(estado.eventos[id], valores);
+            return { error: null };
+          },
+        }),
+      };
+    },
+  };
+}
+
+const eventoPagamento = { id: "evt_fake1", event: "PAYMENT_CONFIRMED", payment: { subscription: "sub_fake1", billingType: "PIX" } };
+const usuarioSub = { id: "u1", asaas_subscription_id: "sub_fake1", plano_pago: "gestao" };
+
+test("erro ao localizar usuario responde 500 e nao grava o evento", async () => {
+  const admin = adminCompleto({ erroLookup: new Error("db fora") });
+  const r = await processarEventoAssinatura(admin, eventoPagamento, { precos: PRECOS, agora });
+  assert.equal(r.status, 500);
+  assert.equal(admin.estado.inserts, 0);
+});
+
+test("falha no update deixa o evento false e a retentativa reprocessa", async () => {
+  const usuarios = { asaas_subscription_id: { sub_fake1: usuarioSub } };
+  const admin = adminCompleto({ usuarios, erroUpdate: { message: "falhou" } });
+  const r1 = await processarEventoAssinatura(admin, eventoPagamento, { precos: PRECOS, agora });
+  assert.equal(r1.status, 500);
+  assert.equal(admin.estado.eventos.evt_fake1.processado_com_sucesso, false);
+  assert.equal(admin.estado.eventos.evt_fake1.mensagem_erro, "falhou");
+
+  const admin2 = adminCompleto({ usuarios, eventos: admin.estado.eventos });
+  const r2 = await processarEventoAssinatura(admin2, eventoPagamento, { precos: PRECOS, agora });
+  assert.equal(r2.status, 200);
+  assert.equal(r2.aplicou, true);
+  assert.equal(admin2.estado.atualizacoesUsuarios.length, 1);
+  assert.equal(admin2.estado.eventos.evt_fake1.processado_com_sucesso, true);
+});
+
+test("duplicado ja processado responde 200 sem reprocessar", async () => {
+  const usuarios = { asaas_subscription_id: { sub_fake1: usuarioSub } };
+  const admin = adminCompleto({ usuarios, eventos: { evt_fake1: { processado_com_sucesso: true } } });
+  const r = await processarEventoAssinatura(admin, eventoPagamento, { precos: PRECOS, agora });
+  assert.equal(r.status, 200);
+  assert.match(r.mensagem, /duplicado/);
+  assert.equal(admin.estado.atualizacoesUsuarios.length, 0);
+});
+
+test("CHECKOUT_EXPIRED aplica o filtro do checkout no update", async () => {
+  const usuarios = { asaas_checkout_id: { chk_fake1: { id: "u1", asaas_subscription_id: null } } };
+  const admin = adminCompleto({ usuarios });
+  const r = await processarEventoAssinatura(
+    admin,
+    { id: "evt_fake2", event: "CHECKOUT_EXPIRED", checkout: { id: "chk_fake1" } },
+    { precos: PRECOS, agora },
+  );
+  assert.equal(r.status, 200);
+  assert.deepEqual(admin.estado.atualizacoesUsuarios[0].filtros, [
+    ["id", "u1"],
+    ["asaas_checkout_id", "chk_fake1"],
+  ]);
 });
