@@ -4,7 +4,7 @@ import { useActionState } from "react";
 
 const estadoInicial = {};
 
-export default function EscolherPlanoForm({ action }) {
+export default function EscolherPlanoForm({ action, rotulo = "Escolher" }) {
   const [state, formAction, pending] = useActionState(action, estadoInicial);
 
   return (
@@ -12,7 +12,7 @@ export default function EscolherPlanoForm({ action }) {
       {state?.error && <p className="text-sm text-red-600">{state.error}</p>}
       {state?.sucesso && <p className="text-sm text-green-700">{state.sucesso}</p>}
       <button type="submit" disabled={pending} className="btn-outline w-full disabled:opacity-50">
-        {pending ? "Aguarde..." : "Escolher"}
+        {pending ? "Aguarde..." : rotulo}
       </button>
     </form>
   );

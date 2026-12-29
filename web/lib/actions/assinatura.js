@@ -13,7 +13,26 @@ import {
   buscarPrimeiroPagamentoAssinatura,
   atualizarAssinaturaAsaas,
   cancelarAssinaturaAsaas,
+  criarCheckoutRecorrenteAsaas,
+  cancelarCheckoutAsaas,
 } from "@/lib/asaas";
+
+// CPF válido + cliente no Asaas (cria se faltar). Compartilhado por escolherPlano
+// e escolherPlanoCartao. Devolve { error } ou { customerId }.
+async function garantirClienteAsaas(usuario) {
+  if (!cpfValido(usuario.cpf)) {
+    return { error: "Cadastre seu CPF em Meus Dados antes de assinar um plano." };
+  }
+
+  if (usuario.asaas_customer_id) return { customerId: usuario.asaas_customer_id };
+
+  try {
+    const cliente = await criarClienteAsaas({ nome: usuario.nome, cpf: usuario.cpf });
+    return { customerId: cliente.id };
+  } catch (err) {
+    return { error: "Não foi possível criar seu cadastro de cobrança. Tente novamente." };
+  }
+}
 
 // As colunas plano_pretendido / plano_pretendido_a_partir_de / asaas_customer_id /
 // asaas_subscription_id / assinatura_status são protegidas por GRANT/REVOKE de
@@ -85,20 +104,9 @@ export async function escolherPlano(planoAlvo, prevState, formData) {
       return { error: "Você já está no plano Grátis." };
     }
 
-    if (!cpfValido(usuario.cpf)) {
-      return { error: "Cadastre seu CPF em Meus Dados antes de assinar um plano." };
-    }
-
-    let asaasCustomerId = usuario.asaas_customer_id;
-    if (!asaasCustomerId) {
-      let cliente;
-      try {
-        cliente = await criarClienteAsaas({ nome: usuario.nome, cpf: usuario.cpf });
-      } catch (err) {
-        return { error: "Não foi possível criar seu cadastro de cobrança. Tente novamente." };
-      }
-      asaasCustomerId = cliente.id;
-    }
+    const cliente = await garantirClienteAsaas(usuario);
+    if (cliente.error) return { error: cliente.error };
+    const asaasCustomerId = cliente.customerId;
 
     let assinatura;
     try {
@@ -202,4 +210,89 @@ export async function escolherPlano(planoAlvo, prevState, formData) {
   revalidatePath("/assinatura");
   const dataFormatada = new Date(`${assinaturaAtual.nextDueDate}T00:00:00`).toLocaleDateString("pt-BR");
   return { sucesso: `Sua mudança pra ${PLANOS[planoAlvo].nome} entra em vigor em ${dataFormatada}.` };
+}
+
+// Assinatura com cartão de crédito e cobrança automática (checkout recorrente do
+// Asaas). Só para quem ainda não tem assinatura viva; quem já tem troca de plano
+// pelo botão de escolherPlano. assinatura_forma_pagamento é gravada pelo webhook.
+export async function escolherPlanoCartao(planoAlvo, prevState, formData) {
+  const usuario = await buscarUsuarioAtual();
+  const admin = createAdminClient();
+
+  const plano = PLANOS[planoAlvo];
+  if (!plano || plano.preco <= 0) {
+    return { error: "Escolha um plano pago para assinar com cartão." };
+  }
+
+  const emTeste = Boolean(usuario.teste_plano);
+  if (!emTeste && planoAlvo === usuario.plano) {
+    return { error: "Você já está nesse plano." };
+  }
+
+  const temAssinaturaViva =
+    Boolean(usuario.asaas_subscription_id) &&
+    Boolean(usuario.assinatura_status) &&
+    usuario.assinatura_status !== "cancelada";
+  if (temAssinaturaViva) {
+    return { error: "Você já tem uma assinatura ativa. Use o botão do plano para trocar de plano." };
+  }
+
+  const cliente = await garantirClienteAsaas(usuario);
+  if (cliente.error) return { error: cliente.error };
+
+  // Restos de tentativas abandonadas: melhor esforço, não bloqueiam o fluxo.
+  if (usuario.asaas_subscription_id) {
+    try {
+      await cancelarAssinaturaAsaas(usuario.asaas_subscription_id);
+    } catch (err) {
+      // segue
+    }
+  }
+  if (usuario.asaas_checkout_id) {
+    try {
+      await cancelarCheckoutAsaas(usuario.asaas_checkout_id);
+    } catch (err) {
+      // segue
+    }
+  }
+
+  const origem = process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
+  const urlRetorno = `${origem}/assinatura`;
+
+  let checkout;
+  try {
+    checkout = await criarCheckoutRecorrenteAsaas({
+      customerId: cliente.customerId,
+      value: plano.preco,
+      nomeItem: `PsiAgente — ${plano.nome}`,
+      descricao: `Assinatura mensal do plano ${plano.nome}`,
+      urlSucesso: urlRetorno,
+      urlCancelado: urlRetorno,
+      urlExpirado: urlRetorno,
+      referencia: String(usuario.id),
+    });
+  } catch (err) {
+    return { error: "Não foi possível iniciar o pagamento com cartão. Tente novamente." };
+  }
+
+  if (!checkout?.link) {
+    return { error: "Não foi possível gerar o link de pagamento. Tente novamente." };
+  }
+
+  const { error } = await admin
+    .from("Usuarios")
+    .update({
+      asaas_customer_id: cliente.customerId,
+      asaas_checkout_id: checkout.id,
+      asaas_subscription_id: null,
+      plano_pretendido: planoAlvo,
+      plano_pretendido_a_partir_de: null,
+    })
+    .eq("id", usuario.id);
+
+  if (error) {
+    return { error: "Não foi possível iniciar a assinatura. Tente novamente." };
+  }
+
+  redirect(checkout.link);
 }
