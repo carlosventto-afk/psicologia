@@ -53,6 +53,7 @@
 - Create: `web/app/termos-operador/page.js`
 - Modify: `web/lib/supabase/proxy.js:5-31` (incluir `"/privacidade"` em `PUBLIC_PATHS`; `"/termos-operador"` já é coberto pelo `startsWith("/termos")`)
 - Modify: `web/lib/seo.js:124-130` (incluir `/privacidade` e `/termos-operador` em `sitemapSite`, `changeFrequency: "yearly"`, `priority: 0.3`)
+- Modify: `web/lib/seo.test.mjs` (asserção: `sitemapSite()` contém as URLs `/privacidade` e `/termos-operador`; escrever junto do teste do Step 1)
 - Modify: `web/app/page.js:319` e `web/app/comece/page.js:194` (links "Privacidade" ao lado de "Termos", só no rodapé da home e do `/comece`; o blog não tem rodapé)
 
 **Interfaces:**
