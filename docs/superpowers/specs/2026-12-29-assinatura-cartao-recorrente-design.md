@@ -22,7 +22,7 @@ boleto como alternativa.
 
 - Formulário de cartão próprio no app (caminho B, descartado agora; dá para migrar depois).
 - Troca de cartão dentro do app, cobrança anual, nota fiscal da mensalidade.
-- Migração de assinantes atuais (a decidir se há algum pagante em produção; ver "A verificar").
+- Migração de assinantes atuais (a decidir se há algum pagante em produção; ver "Verificado no sandbox").
 
 ## Constraints (da documentação do Asaas)
 
@@ -35,7 +35,7 @@ boleto como alternativa.
   1440 min) e não confirma pagamento: só o webhook confirma.
 - Alterar valor de assinatura de cartão (troca de plano) exige a **tokenização habilitada** na
   conta Asaas (gerente de conta).
-- Documentação divergente em pontos práticos (ver "A verificar"): precisa de teste real.
+- Documentação divergente em pontos práticos (ver "Verificado no sandbox"): precisa de teste real.
 
 ## Approaches
 
@@ -51,18 +51,20 @@ boleto como alternativa.
 (proposta minha): "Cartão, cobrança automática" e "Boleto ou Pix, fatura todo mês". O segundo é
 o fluxo atual, sem mudança.
 
-**Cartão.** Nova action cria (ou reaproveita) o cliente no Asaas, cria o checkout recorrente
-usando `customer` (id existente), guarda `plano_pretendido = <plano>` e o id do checkout em
-coluna nova `asaas_checkout_id`, e redireciona para o `link`. O CPF continua exigido antes,
-como hoje.
+**Cartão.** Nova action cria o checkout recorrente **sem enviar `customer` nem
+`customerData`** (a página hospedada coleta e-mail, nome, CPF, telefone e endereço do pagador e
+cria o cliente no Asaas ao pagar), guarda o plano escolhido em `asaas_checkout_plano` e o id do
+checkout em `asaas_checkout_id` (sem tocar em `plano_pretendido`, que pode guardar um downgrade
+agendado) e redireciona para o `link`. O CPF cadastrado não é exigido nesse caminho.
 
-**Webhook (`/api/asaas/webhook`).** Os eventos de assinatura e cobrança continuam mapeando por
-`asaas_subscription_id`. Para a primeira cobrança, onde esse id ainda não está salvo, o webhook
-localiza o usuário por `payment.customer = asaas_customer_id` (ou `checkout.id =
-asaas_checkout_id`) e grava o `asaas_subscription_id` vindo de `payment.subscription` /
-`SUBSCRIPTION_CREATED`. Depois disso o fluxo existente (confirmado, atrasado, carência) vale
-sem alteração. `CHECKOUT_EXPIRED`/`CHECKOUT_CANCELED` limpam `asaas_checkout_id` e a pendência,
-para permitir nova tentativa.
+**Webhook (`/api/asaas/webhook`).** Eventos com assinatura já gravada mapeiam por
+`asaas_subscription_id`. Para a primeira cobrança, o webhook localiza o usuário pelo
+`checkoutSession` do `payment`/`subscription` (= `asaas_checkout_id`, id único do nosso
+checkout), grava `asaas_subscription_id` e `asaas_customer_id`, ativa o plano de
+`asaas_checkout_plano` e limpa `asaas_checkout_id`/`asaas_checkout_plano`. Pagamento cujo
+`checkoutSession` não casa com ninguém é registrado e ignorado.
+`CHECKOUT_EXPIRED`/`CHECKOUT_CANCELED` limpam só o checkout (e a intenção do cartão), para
+permitir nova tentativa.
 
 **Troca de plano e cancelamento** seguem como estão (`PUT`/`DELETE` em `/subscriptions`), desde
 que a tokenização esteja habilitada para assinaturas de cartão.
@@ -71,15 +73,23 @@ que a tokenização esteja habilitada para assinaturas de cartão.
 existente, carência de 5 dias e rebaixa para o Grátis. Mostrar na tela o meio de pagamento da
 assinatura atual.
 
-## A verificar antes de codar (sandbox ou chamada real)
+## Verificado no sandbox (API real, 2026-12-30)
 
-1. `imageBase64` é obrigatório em `items`?
-2. Formato de `nextDueDate`: data ou data e hora?
-3. `customer` é aceito no `POST /v3/checkouts`?
-4. Qual evento/campo liga a assinatura criada ao cliente/checkout?
-5. A conta Asaas tem sandbox? Qual `ASAAS_API_URL` está em uso?
-6. Tokenização habilitada na conta de produção? (pedir ao gerente)
-7. Há assinantes pagantes hoje, que ficam no modelo antigo?
+1. `imageBase64` NÃO é obrigatório em `items`.
+2. `subscription.nextDueDate` é obrigatório; aceita `YYYY-MM-DD` e `YYYY-MM-DD HH:mm:ss`; com a
+   data de hoje (Brasília) a primeira cobrança sai na hora do checkout.
+3. `POST /checkouts` sem `customer` e sem `customerData` é aceito. `customer` de um cliente só
+   com nome+CPF é rejeitado (400: exige e-mail, telefone, endereço, número, CEP, bairro,
+   cidade); `customerData` incompleto também.
+4. `externalReference` do checkout NÃO é propagada para a assinatura nem para as cobranças.
+5. Depois de pago, a assinatura e a cobrança criadas trazem `checkoutSession` = id do nosso
+   checkout; `GET /checkouts/{id}` devolve 404. O cliente Asaas só nasce no pagamento.
+   (O campo `checkoutSession` nos payloads de webhook é inferido dos objetos da API:
+   confirmar na primeira entrega real.)
+6. Sandbox existe e foi usado.
+
+Ainda em aberto: tokenização habilitada na conta de produção (pedir ao gerente); assinantes
+pagantes hoje, que ficam no modelo antigo.
 
 ## Deixado ao construtor
 

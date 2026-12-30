@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 process.env.ASAAS_API_KEY = "chave-ficticia";
+const { hojeISO } = await import("./periodo-agenda.js");
 const { criarCheckoutRecorrenteAsaas, cancelarCheckoutAsaas, erroAsaasJaEncerrado, erroAsaasJaPago } = await import("./asaas.js");
 
 function stubFetch(resposta) {
@@ -18,7 +19,6 @@ test("criarCheckoutRecorrenteAsaas envia o checkout recorrente e devolve id e li
   const nomeLongo = "N".repeat(50);
   const descLonga = "D".repeat(200);
   const resultado = await criarCheckoutRecorrenteAsaas({
-    customerId: "cus_1",
     value: 49.9,
     nomeItem: nomeLongo,
     descricao: descLonga,
@@ -36,10 +36,10 @@ test("criarCheckoutRecorrenteAsaas envia o checkout recorrente e devolve id e li
   const corpo = JSON.parse(chamadas[0].options.body);
   assert.deepEqual(corpo.billingTypes, ["CREDIT_CARD"]);
   assert.deepEqual(corpo.chargeTypes, ["RECURRENT"]);
-  assert.equal(corpo.customer, "cus_1");
+  assert.equal("customer" in corpo, false);
   assert.equal(corpo.minutesToExpire, 60);
   assert.equal(corpo.subscription.cycle, "MONTHLY");
-  assert.match(corpo.subscription.nextDueDate, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+  assert.equal(corpo.subscription.nextDueDate, hojeISO());
   assert.equal(corpo.items[0].value, 49.9);
   assert.equal(corpo.items[0].quantity, 1);
   assert.equal(corpo.items[0].name.length, 30);

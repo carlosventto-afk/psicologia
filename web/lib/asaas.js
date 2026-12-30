@@ -35,7 +35,6 @@ export async function criarAssinaturaAsaas({ customerId, value, description }) {
   return asaasFetch("/subscriptions", {
     method: "POST",
     body: JSON.stringify({
-      customer: customerId,
       billingType: "UNDEFINED",
       cycle: "MONTHLY",
       value,
@@ -70,12 +69,11 @@ export async function cancelarAssinaturaAsaas(subscriptionId) {
   return asaasFetch(`/subscriptions/${subscriptionId}`, { method: "DELETE" });
 }
 
-// NAO VERIFICADO contra a API real (Task 1 bloqueada): formato do corpo do
-// checkout segundo a documentacao do Asaas. Se a verificacao mostrar outro
-// formato para nextDueDate ou items, ajustar so este helper.
+// Verificado no SANDBOX do Asaas (ver spec 2026-12-29): items nao pedem imageBase64,
+// nextDueDate e' obrigatorio e aceita "YYYY-MM-DD"; hoje cobra na hora do checkout.
 function montarAssinaturaEItensCheckout({ value, nomeItem, descricao }) {
   return {
-    subscription: { cycle: "MONTHLY", nextDueDate: `${hojeISO()} 00:00:00` },
+    subscription: { cycle: "MONTHLY", nextDueDate: hojeISO() },
     items: [
       {
         name: String(nomeItem ?? "").slice(0, 30),
@@ -87,8 +85,9 @@ function montarAssinaturaEItensCheckout({ value, nomeItem, descricao }) {
   };
 }
 
+// Sem `customer` nem `customerData`: o Asaas rejeita cliente sem e-mail/endereco/telefone;
+// a pagina hospedada coleta os dados do pagador e cria o cliente no pagamento.
 export async function criarCheckoutRecorrenteAsaas({
-  customerId,
   value,
   nomeItem,
   descricao,
@@ -104,7 +103,6 @@ export async function criarCheckoutRecorrenteAsaas({
       chargeTypes: ["RECURRENT"],
       minutesToExpire: 60,
       callback: { successUrl: urlSucesso, cancelUrl: urlCancelado, expiredUrl: urlExpirado },
-      customer: customerId,
       externalReference: referencia,
       ...montarAssinaturaEItensCheckout({ value, nomeItem, descricao }),
     }),

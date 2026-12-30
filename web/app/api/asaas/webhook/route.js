@@ -3,8 +3,6 @@ import { enviarEmailResend, EMAIL_ADMIN } from "@/lib/email/resend";
 import { PLANOS } from "@/lib/planos";
 import { processarEventoAssinatura } from "@/lib/assinatura-webhook";
 
-const PRECOS = Object.fromEntries(Object.values(PLANOS).map((p) => [p.id, p.preco]));
-
 export async function POST(request) {
   const token = request.headers.get("asaas-access-token");
   if (!token || token !== process.env.ASAAS_WEBHOOK_TOKEN) {
@@ -16,7 +14,7 @@ export async function POST(request) {
 
   // Toda a decisao (duplicado, retentativa, update) fica em processarEventoAssinatura,
   // testada com um admin falso. Respostas nao-2xx fazem o Asaas reenviar o evento.
-  const resultado = await processarEventoAssinatura(admin, evento, { precos: PRECOS });
+  const resultado = await processarEventoAssinatura(admin, evento);
 
   // Melhor esforço: a notificação pro ADM nunca deve fazer o Asaas reenviar o
   // webhook; a atualização de plano já foi persistida.

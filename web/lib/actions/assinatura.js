@@ -36,8 +36,7 @@ async function cancelarCheckoutAberto(checkoutId) {
   return null;
 }
 
-// CPF válido + cliente no Asaas (cria se faltar). Compartilhado por escolherPlano
-// e escolherPlanoCartao. Devolve { error } ou { customerId }.
+// CPF válido + cliente no Asaas (cria se faltar). Usado só por escolherPlano (boleto/Pix). Devolve { error } ou { customerId }.
 async function garantirClienteAsaas(usuario) {
   if (!cpfValido(usuario.cpf)) {
     return { error: "Cadastre seu CPF em Meus Dados antes de assinar um plano." };
@@ -254,8 +253,8 @@ export async function escolherPlanoCartao(planoAlvo, prevState, formData) {
     return { error: "Você já tem uma assinatura ativa. Use o botão do plano para trocar de plano." };
   }
 
-  const cliente = await garantirClienteAsaas(usuario);
-  if (cliente.error) return { error: cliente.error };
+  // Sem cliente nem CPF aqui: a pagina hospedada do checkout coleta os dados do
+  // pagador e cria o cliente no Asaas (o webhook grava asaas_customer_id).
 
   // Restos de tentativas abandonadas: so segue se o Asaas confirma que nao ha mais
   // nada aberto (cancelado agora, ou ja inexistente/encerrado). Qualquer outra falha
@@ -280,7 +279,6 @@ export async function escolherPlanoCartao(planoAlvo, prevState, formData) {
   let checkout;
   try {
     checkout = await criarCheckoutRecorrenteAsaas({
-      customerId: cliente.customerId,
       value: plano.preco,
       nomeItem: `PsiAgente — ${plano.nome}`,
       descricao: `Assinatura mensal do plano ${plano.nome}`,
@@ -300,7 +298,6 @@ export async function escolherPlanoCartao(planoAlvo, prevState, formData) {
   const { error } = await admin
     .from("Usuarios")
     .update({
-      asaas_customer_id: cliente.customerId,
       asaas_checkout_id: checkout.id,
       asaas_checkout_plano: planoAlvo,
       asaas_subscription_id: null,

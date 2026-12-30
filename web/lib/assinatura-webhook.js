@@ -4,15 +4,15 @@
 const FORMAS_DE_PAGAMENTO = ["CREDIT_CARD", "BOLETO", "PIX", "UNDEFINED"];
 
 const COLUNAS_USUARIO =
-  "id, nome, email, plano_pago, plano_pretendido, plano_pretendido_a_partir_de, asaas_subscription_id, asaas_checkout_id, asaas_checkout_plano";
+  "id, nome, email, plano_pago, plano_pretendido, plano_pretendido_a_partir_de, asaas_subscription_id, asaas_customer_id, asaas_checkout_id, asaas_checkout_plano";
 
+// checkoutSession: os objetos payment e subscription criados pelo checkout hospedado
+// carregam o id do nosso checkout (verificado na API do sandbox; confirmar no 1o webhook real).
 export function chavesDeBusca(evento) {
   return {
     subscription: evento?.payment?.subscription ?? evento?.subscription?.id ?? null,
-    customer:
-      evento?.payment?.customer ??
-      (evento?.event === "SUBSCRIPTION_CREATED" ? (evento?.subscription?.customer ?? null) : null),
-    checkout: evento?.checkout?.id ?? null,
+    checkout:
+      evento?.checkout?.id ?? evento?.payment?.checkoutSession ?? evento?.subscription?.checkoutSession ?? null,
   };
 }
 
@@ -63,6 +63,10 @@ export function atualizacaoPorEvento(evento, usuario, agora = new Date()) {
       if (subscription && !usuario.asaas_subscription_id) {
         atualizacao.asaas_subscription_id = subscription;
       }
+      // O cliente nasce no Asaas junto com o pagamento no checkout hospedado.
+      if (evento.payment?.customer && !usuario.asaas_customer_id) {
+        atualizacao.asaas_customer_id = evento.payment.customer;
+      }
       // A coluna tem CHECK; valor inesperado faria o update falhar para sempre.
       if (FORMAS_DE_PAGAMENTO.includes(evento.payment?.billingType)) {
         atualizacao.assinatura_forma_pagamento = evento.payment.billingType;
@@ -83,7 +87,11 @@ export function atualizacaoPorEvento(evento, usuario, agora = new Date()) {
       // Sem pagamento junto, so vale para quem tem checkout aberto (o cartao).
       const id = evento.subscription?.id ?? null;
       if (!id || usuario.asaas_subscription_id || !usuario.asaas_checkout_id) return null;
-      return { asaas_subscription_id: id };
+      const customer = evento.subscription?.customer;
+      return {
+        asaas_subscription_id: id,
+        ...(customer && !usuario.asaas_customer_id && { asaas_customer_id: customer }),
+      };
     }
 
     case "CHECKOUT_PAID": {
@@ -106,56 +114,17 @@ export function filtrosDaAtualizacao(evento) {
   return {};
 }
 
-// A busca por customer e' a mais frouxa: so liga o evento ao usuario quando
-// ele combina com o que o checkout recorrente deste usuario geraria.
-// precos: { [plano]: valor } (a rota passa a tabela de PLANOS).
-export function casaPorCustomer(evento, usuario, precos = {}) {
-  if (evento?.event === "SUBSCRIPTION_CREATED") {
-    const assinatura = evento.subscription;
-    if (!assinatura?.id || assinatura.billingType !== "CREDIT_CARD") return false;
-    const esperadoAssinatura = precos[usuario.asaas_checkout_plano];
-    if (typeof esperadoAssinatura !== "number") return false;
-    return Math.abs(Number(assinatura.value) - esperadoAssinatura) < 0.005;
-  }
-  const pagamento = evento?.payment;
-  if (!pagamento?.subscription || pagamento.billingType !== "CREDIT_CARD") return false;
-  const esperado = precos[usuario.asaas_checkout_plano];
-  if (typeof esperado !== "number") return false;
-  return Math.abs(Number(pagamento.value) - esperado) < 0.005;
-}
-
-// Acha o profissional do evento: assinatura, depois checkout, depois customer.
-// O customer so vale para quem ainda nao tem assinatura e tem checkout aberto
-// (primeira cobranca do cartao), para nao ligar a cobranca ao usuario errado.
-export async function localizarUsuario(admin, chaves, { evento, precos } = {}) {
-  if (chaves.subscription) {
-    const { data, error } = await admin
-      .from("Usuarios")
-      .select(COLUNAS_USUARIO)
-      .eq("asaas_subscription_id", chaves.subscription)
-      .maybeSingle();
+// Acha o profissional do evento: pela assinatura ja gravada, depois pelo checkout
+// aberto (o id do checkout e' unico e so existe na linha de quem o abriu).
+export async function localizarUsuario(admin, chaves) {
+  for (const [coluna, valor] of [
+    ["asaas_subscription_id", chaves.subscription],
+    ["asaas_checkout_id", chaves.checkout],
+  ]) {
+    if (!valor) continue;
+    const { data, error } = await admin.from("Usuarios").select(COLUNAS_USUARIO).eq(coluna, valor).maybeSingle();
     if (error) throw error;
     if (data) return data;
-  }
-  if (chaves.checkout) {
-    const { data, error } = await admin
-      .from("Usuarios")
-      .select(COLUNAS_USUARIO)
-      .eq("asaas_checkout_id", chaves.checkout)
-      .maybeSingle();
-    if (error) throw error;
-    if (data) return data;
-  }
-  if (chaves.customer) {
-    const { data, error } = await admin
-      .from("Usuarios")
-      .select(COLUNAS_USUARIO)
-      .eq("asaas_customer_id", chaves.customer)
-      .is("asaas_subscription_id", null)
-      .not("asaas_checkout_id", "is", null)
-      .maybeSingle();
-    if (error) throw error;
-    if (data && casaPorCustomer(evento, data, precos)) return data;
   }
   return null;
 }
@@ -166,10 +135,10 @@ export async function localizarUsuario(admin, chaves, { evento, precos } = {}) {
 // Retentativa: o registro nasce com processado_com_sucesso = false e so vira true
 // depois que a atualizacao em Usuarios deu certo; um evento repetido que ficou
 // false e' reprocessado, um que ficou true e' ignorado.
-export async function processarEventoAssinatura(admin, evento, { precos, agora = new Date() } = {}) {
+export async function processarEventoAssinatura(admin, evento, { agora = new Date() } = {}) {
   let usuario;
   try {
-    usuario = await localizarUsuario(admin, chavesDeBusca(evento), { evento, precos });
+    usuario = await localizarUsuario(admin, chavesDeBusca(evento));
   } catch (err) {
     console.error("Falha ao localizar usuario do evento:", err);
     return { status: 500, mensagem: "Erro ao localizar assinatura." };
