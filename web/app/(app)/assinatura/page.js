@@ -1,12 +1,14 @@
 import { buscarUsuarioAtual } from "@/lib/data/usuario";
+import { temAssinaturaViva } from "@/lib/assinatura-viva";
 import { PLANOS } from "@/lib/planos";
-import { escolherPlano } from "@/lib/actions/assinatura";
+import { escolherPlano, escolherPlanoCartao } from "@/lib/actions/assinatura";
 import EscolherPlanoForm from "@/components/EscolherPlanoForm";
 import BannerTestePlano from "@/components/BannerTestePlano";
 import { formatarMoeda } from "@/lib/formatar-moeda";
 
 export default async function PaginaAssinatura() {
   const usuario = await buscarUsuarioAtual();
+  const assinaturaViva = temAssinaturaViva(usuario);
 
   return (
     <div className="space-y-4">
@@ -46,9 +48,32 @@ export default async function PaginaAssinatura() {
               {plano.preco > 0 && <span className="text-sm font-normal text-muted"> /mês</span>}
             </p>
             {usuario.plano === plano.id ? (
-              <p className="text-sm text-muted">Plano atual</p>
-            ) : (
+              <>
+                <p className="text-sm text-muted">Plano atual</p>
+                {plano.preco > 0 && usuario.assinatura_forma_pagamento && (
+                  <p className="text-xs text-muted">
+                    Pagamento:{" "}
+                    {usuario.assinatura_forma_pagamento === "CREDIT_CARD"
+                      ? "cartão, cobrança automática"
+                      : "boleto/Pix"}
+                  </p>
+                )}
+              </>
+            ) : plano.preco === 0 ? (
               <EscolherPlanoForm action={escolherPlano.bind(null, plano.id)} />
+            ) : (
+              <div className="space-y-2">
+                {!assinaturaViva ? (
+                  <EscolherPlanoForm
+                    action={escolherPlanoCartao.bind(null, plano.id)}
+                    rotulo="Cartão, cobrança automática"
+                  />
+                ) : null}
+                <EscolherPlanoForm
+                  action={escolherPlano.bind(null, plano.id)}
+                  rotulo={assinaturaViva ? "Trocar para este plano" : "Boleto ou Pix, fatura todo mês"}
+                />
+              </div>
             )}
           </div>
         ))}

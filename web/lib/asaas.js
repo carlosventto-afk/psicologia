@@ -17,7 +17,9 @@ async function asaasFetch(path, options = {}) {
   });
   const dados = await resposta.json();
   if (!resposta.ok) {
-    throw new Error(dados.errors?.[0]?.description || `Erro na API do Asaas (${resposta.status})`);
+    const erro = new Error(dados.errors?.[0]?.description || `Erro na API do Asaas (${resposta.status})`);
+    erro.status = resposta.status;
+    throw erro;
   }
   return dados;
 }
@@ -33,7 +35,6 @@ export async function criarAssinaturaAsaas({ customerId, value, description }) {
   return asaasFetch("/subscriptions", {
     method: "POST",
     body: JSON.stringify({
-      customer: customerId,
       billingType: "UNDEFINED",
       cycle: "MONTHLY",
       value,
@@ -66,4 +67,64 @@ export async function atualizarAssinaturaAsaas(subscriptionId, { value }) {
 
 export async function cancelarAssinaturaAsaas(subscriptionId) {
   return asaasFetch(`/subscriptions/${subscriptionId}`, { method: "DELETE" });
+}
+
+// Verificado no SANDBOX do Asaas (ver spec 2026-12-29): items nao pedem imageBase64,
+// nextDueDate e' obrigatorio e aceita "YYYY-MM-DD"; hoje cobra na hora do checkout.
+function montarAssinaturaEItensCheckout({ value, nomeItem, descricao }) {
+  return {
+    subscription: { cycle: "MONTHLY", nextDueDate: hojeISO() },
+    items: [
+      {
+        name: String(nomeItem ?? "").slice(0, 30),
+        description: String(descricao ?? "").slice(0, 150),
+        quantity: 1,
+        value,
+      },
+    ],
+  };
+}
+
+// Sem `customer` nem `customerData`: o Asaas rejeita cliente sem e-mail/endereco/telefone;
+// a pagina hospedada coleta os dados do pagador e cria o cliente no pagamento.
+export async function criarCheckoutRecorrenteAsaas({
+  value,
+  nomeItem,
+  descricao,
+  urlSucesso,
+  urlCancelado,
+  urlExpirado,
+  referencia,
+}) {
+  const resposta = await asaasFetch("/checkouts", {
+    method: "POST",
+    body: JSON.stringify({
+      billingTypes: ["CREDIT_CARD"],
+      chargeTypes: ["RECURRENT"],
+      minutesToExpire: 60,
+      callback: { successUrl: urlSucesso, cancelUrl: urlCancelado, expiredUrl: urlExpirado },
+      externalReference: referencia,
+      ...montarAssinaturaEItensCheckout({ value, nomeItem, descricao }),
+    }),
+  });
+  return { id: resposta.id, link: resposta.link };
+}
+
+export async function cancelarCheckoutAsaas(checkoutId) {
+  await asaasFetch(`/checkouts/${checkoutId}/cancel`, { method: "POST" });
+}
+
+// Cancelar algo que o Asaas ja nao tem (404) ou que ja foi encerrado nao e' falha:
+// o objetivo (nao sobrar nada aberto) ja esta cumprido. Recusas como "nao pode ser
+// cancelado" NAO entram aqui.
+export function erroAsaasJaEncerrado(err) {
+  if (err?.status === 404) return true;
+  return /n[ãa]o encontrad|j[áa] (foi )?(cancelad|removid|expirad)/i.test(String(err?.message ?? ""));
+}
+
+// Checkout/assinatura que ja foi pago: nao da para cancelar, o webhook vai tratar.
+export function erroAsaasJaPago(err) {
+  return /j[áa] (foi )?pag|est[áa] pag|pagamento (j[áa] )?(foi )?(realizado|confirmado|efetuado)/i.test(
+    String(err?.message ?? ""),
+  );
 }

@@ -13,7 +13,44 @@ import {
   buscarPrimeiroPagamentoAssinatura,
   atualizarAssinaturaAsaas,
   cancelarAssinaturaAsaas,
+  criarCheckoutRecorrenteAsaas,
+  cancelarCheckoutAsaas,
+  erroAsaasJaEncerrado,
+  erroAsaasJaPago,
 } from "@/lib/asaas";
+import { temAssinaturaViva } from "@/lib/assinatura-viva";
+
+// Cancela o checkout aberto; devolve { error } (mensagem em português) ou null.
+// Já encerrado/inexistente conta como sucesso; já pago pede para aguardar; o resto aborta.
+async function cancelarCheckoutAberto(checkoutId) {
+  try {
+    await cancelarCheckoutAsaas(checkoutId);
+  } catch (err) {
+    if (erroAsaasJaPago(err)) {
+      return { error: "Seu pagamento está sendo processado; aguarde alguns minutos." };
+    }
+    if (!erroAsaasJaEncerrado(err)) {
+      return { error: "Não foi possível cancelar seu pagamento anterior em aberto. Tente novamente." };
+    }
+  }
+  return null;
+}
+
+// CPF válido + cliente no Asaas (cria se faltar). Usado só por escolherPlano (boleto/Pix). Devolve { error } ou { customerId }.
+async function garantirClienteAsaas(usuario) {
+  if (!cpfValido(usuario.cpf)) {
+    return { error: "Cadastre seu CPF em Meus Dados antes de assinar um plano." };
+  }
+
+  if (usuario.asaas_customer_id) return { customerId: usuario.asaas_customer_id };
+
+  try {
+    const cliente = await criarClienteAsaas({ nome: usuario.nome, cpf: usuario.cpf });
+    return { customerId: cliente.id };
+  } catch (err) {
+    return { error: "Não foi possível criar seu cadastro de cobrança. Tente novamente." };
+  }
+}
 
 // As colunas plano_pretendido / plano_pretendido_a_partir_de / asaas_customer_id /
 // asaas_subscription_id / assinatura_status são protegidas por GRANT/REVOKE de
@@ -29,15 +66,8 @@ export async function escolherPlano(planoAlvo, prevState, formData) {
   const usuario = await buscarUsuarioAtual();
   const admin = createAdminClient();
 
-  // Assinatura "viva" = existe um asaas_subscription_id E já tivemos alguma
-  // confirmação de status pra ela (ativa/inadimplente). Se assinatura_status
-  // ainda é null/undefined com um asaas_subscription_id presente, é um
-  // checkout abandonado (nenhum webhook chegou a confirmar) -- tratamos como
-  // se não houvesse assinatura viva, pra permitir tentar de novo.
-  const temAssinaturaViva =
-    Boolean(usuario.asaas_subscription_id) &&
-    Boolean(usuario.assinatura_status) &&
-    usuario.assinatura_status !== "cancelada";
+  // Ver temAssinaturaViva (compartilhado com a pagina /assinatura).
+  const assinaturaViva = temAssinaturaViva(usuario);
 
   // Um profissional inadimplente tem usuario.plano rebaixado pra "gratis",
   // mas ainda pode ter uma assinatura viva no Asaas pra cancelar -- nesse
@@ -47,11 +77,11 @@ export async function escolherPlano(planoAlvo, prevState, formData) {
   // temporário, então escolher o mesmo plano é contratá-lo de verdade.
   const emTeste = Boolean(usuario.teste_plano);
 
-  if (!emTeste && planoAlvo === usuario.plano && !(planoAlvo === "gratis" && temAssinaturaViva)) {
+  if (!emTeste && planoAlvo === usuario.plano && !(planoAlvo === "gratis" && assinaturaViva)) {
     return { error: "Você já está nesse plano." };
   }
 
-  if (!temAssinaturaViva) {
+  if (!assinaturaViva) {
     if (planoAlvo === "gratis" && emTeste) {
       // Encerra o teste voluntariamente: volta pro Grátis agora.
       const { error: erroEncerrar } = await admin
@@ -85,19 +115,15 @@ export async function escolherPlano(planoAlvo, prevState, formData) {
       return { error: "Você já está no plano Grátis." };
     }
 
-    if (!cpfValido(usuario.cpf)) {
-      return { error: "Cadastre seu CPF em Meus Dados antes de assinar um plano." };
-    }
+    const cliente = await garantirClienteAsaas(usuario);
+    if (cliente.error) return { error: cliente.error };
+    const asaasCustomerId = cliente.customerId;
 
-    let asaasCustomerId = usuario.asaas_customer_id;
-    if (!asaasCustomerId) {
-      let cliente;
-      try {
-        cliente = await criarClienteAsaas({ nome: usuario.nome, cpf: usuario.cpf });
-      } catch (err) {
-        return { error: "Não foi possível criar seu cadastro de cobrança. Tente novamente." };
-      }
-      asaasCustomerId = cliente.id;
+    // Checkout de cartao aberto e' abandonado ao ir para boleto/Pix: cancela no Asaas
+    // (aborta se nao der, para nao haver duas cobrancas possiveis); as colunas sao limpas junto com a nova assinatura.
+    if (usuario.asaas_checkout_id) {
+      const falha = await cancelarCheckoutAberto(usuario.asaas_checkout_id);
+      if (falha) return falha;
     }
 
     let assinatura;
@@ -128,6 +154,8 @@ export async function escolherPlano(planoAlvo, prevState, formData) {
       .update({
         asaas_customer_id: asaasCustomerId,
         asaas_subscription_id: assinatura.id,
+        asaas_checkout_id: null,
+        asaas_checkout_plano: null,
         plano_pretendido: planoAlvo,
         plano_pretendido_a_partir_de: null,
       })
@@ -202,4 +230,89 @@ export async function escolherPlano(planoAlvo, prevState, formData) {
   revalidatePath("/assinatura");
   const dataFormatada = new Date(`${assinaturaAtual.nextDueDate}T00:00:00`).toLocaleDateString("pt-BR");
   return { sucesso: `Sua mudança pra ${PLANOS[planoAlvo].nome} entra em vigor em ${dataFormatada}.` };
+}
+
+// Assinatura com cartão de crédito e cobrança automática (checkout recorrente do
+// Asaas). Só para quem ainda não tem assinatura viva; quem já tem troca de plano
+// pelo botão de escolherPlano. assinatura_forma_pagamento é gravada pelo webhook.
+export async function escolherPlanoCartao(planoAlvo, prevState, formData) {
+  const usuario = await buscarUsuarioAtual();
+  const admin = createAdminClient();
+
+  const plano = PLANOS[planoAlvo];
+  if (!plano || plano.preco <= 0) {
+    return { error: "Escolha um plano pago para assinar com cartão." };
+  }
+
+  const emTeste = Boolean(usuario.teste_plano);
+  if (!emTeste && planoAlvo === usuario.plano) {
+    return { error: "Você já está nesse plano." };
+  }
+
+  if (temAssinaturaViva(usuario)) {
+    return { error: "Você já tem uma assinatura ativa. Use o botão do plano para trocar de plano." };
+  }
+
+  // Sem cliente nem CPF aqui: a pagina hospedada do checkout coleta os dados do
+  // pagador e cria o cliente no Asaas (o webhook grava asaas_customer_id).
+
+  // Restos de tentativas abandonadas: so segue se o Asaas confirma que nao ha mais
+  // nada aberto (cancelado agora, ou ja inexistente/encerrado). Qualquer outra falha
+  // aborta, para nao ficar com duas cobrancas possiveis.
+  if (usuario.asaas_subscription_id) {
+    try {
+      await cancelarAssinaturaAsaas(usuario.asaas_subscription_id);
+    } catch (err) {
+      if (!erroAsaasJaEncerrado(err)) {
+        return { error: "Não foi possível cancelar sua tentativa de assinatura anterior. Tente novamente." };
+      }
+    }
+  }
+  if (usuario.asaas_checkout_id) {
+    const falha = await cancelarCheckoutAberto(usuario.asaas_checkout_id);
+    if (falha) return falha;
+  }
+
+  const origem = process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
+  const urlRetorno = `${origem}/assinatura`;
+
+  let checkout;
+  try {
+    checkout = await criarCheckoutRecorrenteAsaas({
+      value: plano.preco,
+      nomeItem: `PsiAgente — ${plano.nome}`,
+      descricao: `Assinatura mensal do plano ${plano.nome}`,
+      urlSucesso: urlRetorno,
+      urlCancelado: urlRetorno,
+      urlExpirado: urlRetorno,
+      referencia: String(usuario.id),
+    });
+  } catch (err) {
+    return { error: "Não foi possível iniciar o pagamento com cartão. Tente novamente." };
+  }
+
+  if (!checkout?.link) {
+    return { error: "Não foi possível gerar o link de pagamento. Tente novamente." };
+  }
+
+  const { error } = await admin
+    .from("Usuarios")
+    .update({
+      asaas_checkout_id: checkout.id,
+      asaas_checkout_plano: planoAlvo,
+      asaas_subscription_id: null,
+    })
+    .eq("id", usuario.id);
+
+  if (error) {
+    // O checkout ja existe no Asaas: melhor esforco para nao deixar link pagavel solto.
+    try {
+      await cancelarCheckoutAsaas(checkout.id);
+    } catch (err) {
+      // segue
+    }
+    return { error: "Não foi possível iniciar a assinatura. Tente novamente." };
+  }
+
+  redirect(checkout.link);
 }
