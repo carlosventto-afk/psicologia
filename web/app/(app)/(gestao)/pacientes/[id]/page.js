@@ -7,6 +7,9 @@ import { diaDaSemanaAbreviado } from "@/lib/periodo-agenda";
 import { desativarPaciente, reativarPaciente } from "@/lib/actions/pacientes";
 import ExcluirPacienteBotao from "@/components/ExcluirPacienteBotao";
 import GerarLinkCadastroBotao from "@/components/GerarLinkCadastroBotao";
+import GuardaPaciente from "@/components/GuardaPaciente";
+import { buscarGuardaPaciente } from "@/lib/data/titular";
+import { PRAZO_GUARDA_ANOS } from "@/lib/guarda";
 import CienciaPrivacidadePaciente from "@/components/CienciaPrivacidadePaciente";
 import { listarCienciasDoPaciente } from "@/lib/data/ciencia-privacidade";
 import { statusCiencia, rotuloMetodo, rotuloDeclarante } from "@/lib/ciencia-privacidade";
@@ -59,7 +62,7 @@ export default async function PaginaDetalhePaciente({ params, searchParams }) {
   const aba = ABAS.some((a) => a.chave === abaParam) ? abaParam : "dados";
   const pacienteId = Number(id);
   const mesAtivo = await competenciaAtual(mesParam);
-  const [paciente, sessoes, anamnese, followups, propostaAtiva, credito, responsaveis, paraVincular, ciencias] = await Promise.all([
+  const [paciente, sessoes, anamnese, followups, propostaAtiva, credito, responsaveis, paraVincular, ciencias, guarda] = await Promise.all([
     buscarPaciente(pacienteId),
     listarSessoesDoPaciente(pacienteId),
     buscarAnamnese(pacienteId),
@@ -69,6 +72,7 @@ export default async function PaginaDetalhePaciente({ params, searchParams }) {
     listarResponsaveisDoPaciente(pacienteId),
     listarResponsaveisParaVincular(pacienteId),
     listarCienciasDoPaciente(pacienteId),
+    buscarGuardaPaciente(pacienteId),
   ]);
   const statusPrivacidade = statusCiencia(ciencias, VERSAO_TEXTO);
   const ROTULOS_PRIVACIDADE = {
@@ -218,6 +222,13 @@ export default async function PaginaDetalhePaciente({ params, searchParams }) {
           )}
 
           <GerarLinkCadastroBotao pacienteId={pacienteId} />
+
+          <GuardaPaciente
+            pacienteId={pacienteId}
+            estado={guarda.estado}
+            prazoAnos={PRAZO_GUARDA_ANOS}
+            liberaEmTexto={guarda.liberaEm ? guarda.liberaEm.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" }) : ""}
+          />
 
           <CienciaPrivacidadePaciente pacienteId={pacienteId} rotuloStatus={rotuloPriv} corStatus={corPriv} detalhe={detalhePriv} />
 
