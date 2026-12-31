@@ -19,6 +19,10 @@ async function asaasFetch(path, options = {}) {
   if (!resposta.ok) {
     const erro = new Error(dados.errors?.[0]?.description || `Erro na API do Asaas (${resposta.status})`);
     erro.status = resposta.status;
+    // Diagnostico em producao: so metodo, rota, status e o codigo/texto do Asaas (nunca a chave).
+    console.error(
+      `[asaas] ${options.method ?? "GET"} ${path} -> ${resposta.status} ${dados.errors?.[0]?.code ?? ""} ${erro.message}`,
+    );
     throw erro;
   }
   return dados;
